@@ -75,7 +75,9 @@ src/homelab_helper/
 │                   at the root is a dev convenience only)
 status_api.py       GET /status and /healthz (`helper status serve`)
 web_ui.py           read-only HTML pages on the same app (`helper serve`); GET only
-mcp_server/        MCP tools over stdio (helper mcp serve), one module per domain
+mcp_server/        MCP tools over stdio (helper mcp serve), one module per domain;
+                    http.py serves them over Streamable HTTP as an OAuth resource
+                    server (--http), without the tools that execute
 secrets.py          secret references (env:/file:/keyring:) + redact()
 config.py           .env loading, per-user data/config dirs, source status
 tests/              pytest, asyncio_mode = "auto"

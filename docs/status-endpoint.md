@@ -61,6 +61,8 @@ reference, like every secret-valued setting) and `/status` requires
 LAN that is already the boundary; the body holds counts and finding titles,
 never a credential.
 
+`helper serve` runs this same endpoint with [web pages](web-ui.md) beside it.
+
 ## The object
 
 Keys are only ever added. The ones a widget usually wants:

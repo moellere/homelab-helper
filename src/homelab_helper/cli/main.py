@@ -100,6 +100,18 @@ def version_cmd() -> None:
     console.print(f"homelab-helper [bold cyan]{__version__}[/bold cyan]")
 
 
+@app.command(name="serve")
+def serve_cmd(
+    host: str = typer.Option("127.0.0.1", "--host", help="Bind address."),
+    port: int = typer.Option(8710, "--port", help="TCP port."),
+) -> None:
+    """Serve the read-only web pages, plus GET /status and /healthz (blocking)."""
+    from homelab_helper.status_api import serve  # noqa: PLC0415 - FastAPI only when serving
+
+    console.print(f"serving pages on http://{host}:{port}/")
+    serve(host, port, ui=True)
+
+
 if __name__ == "__main__":  # pragma: no cover
     app()
 

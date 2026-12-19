@@ -1,16 +1,22 @@
 """HTTP status endpoint — ``engine.status.snapshot`` over plain GET (Phase 9.7a).
 
-Two routes and nothing else: ``GET /status`` returns the snapshot, ``GET
+``helper status serve`` runs two routes and nothing else: ``GET /status`` returns the snapshot, ``GET
 /healthz`` says the process is up. There is no route that reads a secret,
 changes a finding, or touches the trust gradient, and ``tests/test_status.py``
 holds the app to GET-only. Meant to sit on a LAN behind a dashboard widget
 (Homepage ``customapi``, a Home Assistant ``rest`` sensor); set
 ``HOMELAB_HELPER_STATUS_TOKEN`` to require ``Authorization: Bearer <token>``
 (or ``X-API-Token``) on ``/status`` when the LAN is not the boundary.
+
+``helper serve`` builds the same app with ``ui=True``, which adds the read-only
+pages of ``web_ui`` (Phase 16.1). They sit behind the same token; a browser
+gives it as the password of an HTTP Basic prompt (any user name).
 """
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hmac
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
@@ -32,11 +38,19 @@ def _presented(request: Request) -> str | None:
     auth = request.headers.get("authorization", "")
     if auth.lower().startswith("bearer "):
         return auth[7:].strip()
+    if auth.lower().startswith("basic "):
+        try:
+            return base64.b64decode(auth[6:].strip()).decode().partition(":")[2]
+        except (binascii.Error, UnicodeDecodeError):
+            return None
     return request.headers.get("x-api-token")
 
 
-def build_app(*, token: str | None = None, url: str | None = None) -> FastAPI:
-    """The ASGI app. ``token`` and ``url`` default to the environment at call time."""
+def build_app(*, token: str | None = None, url: str | None = None, ui: bool = False) -> FastAPI:
+    """The ASGI app. ``token`` and ``url`` default to the environment at call time.
+
+    ``ui`` adds the read-only pages; without it the app is the two JSON routes.
+    """
     required = token if token is not None else secret_from_env(TOKEN_VAR)
     db_url = url or database_url()
     engine = make_engine(db_url)
@@ -62,23 +76,34 @@ def build_app(*, token: str | None = None, url: str | None = None) -> FastAPI:
     async def healthz() -> dict[str, Any]:
         return {"ok": True}
 
+    def guard(request: Request) -> None:
+        if not required:
+            return
+        given = _presented(request) or ""
+        if not hmac.compare_digest(given.encode(), required.encode()):
+            # The Basic challenge is what lets a browser ask for the token.
+            challenge = {"WWW-Authenticate": 'Basic realm="homelab-helper"'} if ui else None
+            raise HTTPException(status_code=401, detail="token required", headers=challenge)
+
     @app.get("/status")
     async def status(request: Request) -> dict[str, Any]:
-        if required:
-            given = _presented(request) or ""
-            if not hmac.compare_digest(given.encode(), required.encode()):
-                raise HTTPException(status_code=401, detail="token required")
+        guard(request)
         async with sessionmaker() as session:
             return await snapshot(session)
+
+    if ui:
+        from homelab_helper.web_ui import mount_ui  # noqa: PLC0415 - only when serving pages
+
+        mount_ui(app, sessionmaker, guard)
 
     return app
 
 
-def serve(host: str, port: int) -> None:
+def serve(host: str, port: int, *, ui: bool = False) -> None:
     """Run the endpoint under uvicorn (blocking)."""
     import uvicorn  # noqa: PLC0415 - the server stack only loads when serving
 
-    uvicorn.run(build_app(), host=host, port=port, log_level="info")
+    uvicorn.run(build_app(ui=ui), host=host, port=port, log_level="info")
 
 
 __all__ = ["TOKEN_VAR", "build_app", "serve"]

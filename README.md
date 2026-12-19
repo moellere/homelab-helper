@@ -53,6 +53,7 @@ See [`architecture.md`](./docs/architecture.md) for the design,
 - Execute a proposed action only after you raise its trust cell — deterministic gate, receipts, snapshots, rollback, elevation windows, kill switch, and a notification after every run you were not asked about
 - Run a node's drain → update → reboot → return as one sequence of gated steps that stops at the first failure
 - Serve a one-screen status (`helper status`, `GET /status`) for Homepage or Home Assistant, and send a weekly digest
+- Browse findings, pending approvals, receipts, maintenance runs, hosts and the diagram in read-only web pages (`helper serve`)
 
 ## Running it locally
 

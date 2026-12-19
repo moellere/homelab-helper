@@ -40,6 +40,7 @@ from sqlalchemy import select
 
 from homelab_helper.db.enums import (
     AutonomyLevel,
+    FindingStatus,
     IntentState,
     IntentTargetType,
     MaintenanceStatus,
@@ -51,6 +52,7 @@ from homelab_helper.db.models import (
     MaintenanceRun,
     OperationalIntent,
     ProposalLog,
+    ReconciliationFinding,
     VirtualMachine,
 )
 from homelab_helper.engine.executor import (
@@ -70,7 +72,9 @@ from homelab_helper.engine.manifest import (
     build_node_artifact,
     build_talos_artifact,
 )
+from homelab_helper.engine.playbooks import PlannedRun
 from homelab_helper.engine.trust import decide, load_trust_context
+from homelab_helper.secrets import redact
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -85,6 +89,7 @@ if TYPE_CHECKING:
     from homelab_helper.adapters.unifi import UniFiAdapter
     from homelab_helper.engine.executor import ConfirmCallback
     from homelab_helper.engine.notify import Notifier
+    from homelab_helper.engine.playbooks import MaintenancePlan
 
     HealthCallback = Callable[[], Awaitable[tuple[bool, str]]]
 
@@ -437,14 +442,17 @@ async def plan_talos_maintenance(
     session: AsyncSession,
     talos: TalosAdapter,
     control_plane: str,
-    version: str,
+    version: str | None,
     *,
     actor: str,
     kubernetes: str | None = None,
 ) -> MaintenanceRun:
     """Draft a cluster upgrade: one ``talos-upgrade`` per member — control
     planes first, then workers, members already on ``version`` skipped — and,
-    with ``kubernetes``, a closing ``k8s-upgrade``. Nothing executed."""
+    with ``kubernetes``, a closing ``k8s-upgrade``. With no ``version`` the run
+    is the Kubernetes upgrade alone. Nothing executed."""
+    if not version and not kubernetes:
+        raise MaintenanceError("name a Talos version, a Kubernetes version, or both")
     await _refuse_open_run(session, control_plane)
     members = await talos.members(control_plane)
     if not members:
@@ -455,7 +463,7 @@ async def plan_talos_maintenance(
     planned: list[tuple[str, str, dict[str, Any]]] = []
     try:
         for member in ordered:
-            if member["talos"] == version or not member["address"]:
+            if not version or member["talos"] == version or not member["address"]:
                 continue
             label = f"{member['hostname']} ({member['machine_type']})"
             planned.append(
@@ -696,6 +704,101 @@ async def abort_maintenance(
     return run
 
 
+PLAYBOOK_ACTOR = "playbook"
+"""``created_by`` of a run a playbook drafted. Its steps are ``maintenance:playbook``
+proposals, which the approval listener does not ask about one by one."""
+
+
+async def draft_run_for_finding(
+    session: AsyncSession,
+    plan: MaintenancePlan,
+    finding: ReconciliationFinding,
+    *,
+    proxmox: Callable[[], ProxmoxAdapter],
+    talos: Callable[[], TalosAdapter],
+) -> PlannedRun:
+    """Plan the run a playbook's draft calls for and tie its steps to the finding.
+
+    One drafted run per plane at a time: a second node's plan made now would
+    place guests against a cluster the first run is about to rearrange. A plan
+    that cannot be made (unknown host, no SSH credentials, source down) leaves
+    nothing behind and says why.
+    """
+    waiting = (
+        (
+            await session.execute(
+                select(MaintenanceRun).where(
+                    MaintenanceRun.created_by == PLAYBOOK_ACTOR,
+                    MaintenanceRun.plane == plan.plane,
+                    MaintenanceRun.status.in_(list(_OPEN)),
+                )
+            )
+        )
+        .scalars()
+        .first()
+    )
+    if waiting is not None:
+        return PlannedRun(deferred=True)
+    try:
+        async with session.begin_nested():
+            if plan.plane == "talos":
+                run = await plan_talos_maintenance(
+                    session, talos(), plan.node, plan.version, actor=PLAYBOOK_ACTOR
+                )
+            else:
+                adapter = proxmox()
+                try:
+                    run = await plan_maintenance(session, adapter, plan.node, actor=PLAYBOOK_ACTOR)
+                finally:
+                    await adapter.aclose()
+            for step in run.steps:
+                proposal = await session.get(ProposalLog, uuid.UUID(step["proposal_id"]))
+                if proposal is not None:
+                    proposal.finding_id = finding.id
+            await session.flush()
+    except Exception as exc:
+        return PlannedRun(reason=redact(str(exc)) or type(exc).__name__)
+    return PlannedRun(run_id=str(run.id))
+
+
+async def withdraw_resolved_runs(session: AsyncSession) -> list[str]:
+    """Abort playbook-drafted runs nobody started whose finding has since resolved."""
+    runs = (
+        (
+            await session.execute(
+                select(MaintenanceRun).where(
+                    MaintenanceRun.created_by == PLAYBOOK_ACTOR,
+                    MaintenanceRun.status == MaintenanceStatus.PLANNED,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    withdrawn: list[str] = []
+    for run in runs:
+        ids = [uuid.UUID(s["proposal_id"]) for s in run.steps or [] if s.get("proposal_id")]
+        if not ids:
+            continue
+        statuses = (
+            (
+                await session.execute(
+                    select(ReconciliationFinding.status)
+                    .join(ProposalLog, ProposalLog.finding_id == ReconciliationFinding.id)
+                    .where(ProposalLog.id.in_(ids))
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if statuses and all(st is FindingStatus.RESOLVED for st in statuses):
+            await abort_maintenance(
+                session, run, actor=PLAYBOOK_ACTOR, reason="its finding resolved"
+            )
+            withdrawn.append(str(run.id))
+    return withdrawn
+
+
 def run_summary(run: MaintenanceRun) -> dict[str, Any]:
     """JSON-safe view for the CLI and the MCP surface."""
     return {
@@ -714,9 +817,11 @@ def run_summary(run: MaintenanceRun) -> dict[str, Any]:
 
 __all__ = [
     "PLANES",
+    "PLAYBOOK_ACTOR",
     "STEP_KINDS",
     "MaintenanceError",
     "abort_maintenance",
+    "draft_run_for_finding",
     "execute_maintenance",
     "plan_maintenance",
     "plan_talos_maintenance",
@@ -724,4 +829,5 @@ __all__ = [
     "run_summary",
     "talos_health_gate",
     "verify_running_kernel",
+    "withdraw_resolved_runs",
 ]

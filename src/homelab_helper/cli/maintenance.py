@@ -155,15 +155,24 @@ def maintenance_plan_talos(
     control_plane: str = typer.Argument(
         ..., help="A control-plane node as `talosctl -n` knows it (address or name)."
     ),
-    to: str = typer.Option(..., "--to", help="Talos release tag for every node, e.g. v1.14.2."),
+    to: str | None = typer.Option(
+        None, "--to", help="Talos release tag for every node, e.g. v1.14.2."
+    ),
     kubernetes: str | None = typer.Option(
-        None, "--kubernetes", help="Also upgrade Kubernetes to this version last, e.g. 1.37.2."
+        None,
+        "--kubernetes",
+        help="Upgrade Kubernetes to this version last, e.g. 1.37.2. Alone, without --to, "
+        "the run is the Kubernetes upgrade only.",
     ),
     talosconfig: str | None = typer.Option(
         None, "--talosconfig", help="Path to a talosconfig (default: talosctl's own)."
     ),
 ) -> None:
-    """Draft a Talos cluster upgrade: one step per node, control planes first."""
+    """Draft a Talos cluster upgrade: one step per node, control planes first.
+
+    With only --kubernetes the run is a single Kubernetes upgrade, still gated
+    on cluster health like any other step.
+    """
 
     async def _go() -> int:
         engine = make_engine(database_url())

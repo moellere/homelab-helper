@@ -459,6 +459,17 @@ first, then workers, nodes already on the target skipped — and Kubernetes
 last; `helper maintenance run <id>` walks them after one consent, asking
 `talosctl health` before every step so a node that came back wrong stops the
 rest. Over MCP: `plan_talos_maintenance_run`, then `execute_maintenance_run`.
+With `--kubernetes` and no `--to`, the run is the Kubernetes upgrade alone.
+
+The daemon drafts these runs itself (Phase 14.3). When a node has packages
+pending, or a Talos minor is out of support, its playbook pass plans the whole
+run for that finding instead of proposing the one step: it appears in `helper
+maintenance list` and on the finding, and nothing starts it but `helper
+maintenance run <id>`. One drafted run is open per plane at a time, and one
+nobody started is withdrawn when its finding resolves. Where a run cannot be
+planned (the node is not a known host, or has no SSH credentials) the single
+step is proposed as before. `helper daemon run --no-maintenance-runs` turns
+this off.
 
 ### Storage efficiency, service suggestions, the weekly digest (Phase 8.5–8.7)
 

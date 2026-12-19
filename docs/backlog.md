@@ -1454,7 +1454,7 @@ See `roadmap.md` Phase 12. Closes the four structural seams across Kubernetes wo
   - [x] Wire `AssertionKind.HTTP_CHECK` (status code, body regex, TLS certificate expiry days), `SSH_COMMAND`, `FILE_HASH`, and `API_QUERY` in `engine/assertions.py`. Verifiers observe only: `HTTP_CHECK` sends GET or HEAD, `API_QUERY` reaches a fixed list of adapter reads, and `SSH_COMMAND` stays off until the operator sets `HOMELAB_HELPER_ASSERT_SSH_COMMANDS=1`
 - [x] **12.3 Maintenance & playbook ergonomics**
   - [x] Rolling-upgrade playbooks (`pve-updates`, `talos-eol`, `k8s-eol`) draft the single step and, for the first two, name the `helper maintenance plan…` command for the whole run
-  - [ ] A playbook that drafts the `MaintenanceRun` itself (a first version was removed: nothing called it), and a maintenance command for a Kubernetes-only upgrade (`plan-talos` needs `--to`)
+  - [x] A playbook that drafts the `MaintenanceRun` itself, and a maintenance command for a Kubernetes-only upgrade (Phase 14.3)
   - [x] Proxmox maintenance post-reboot kernel currency check (`uname -r` vs `/lib/modules`) and a Ceph health gate between steps of `maintenance run`: `HEALTH_OK`, or a warning that is only the operator's own flags (`noout`), with no degraded objects. It waits up to ten minutes for Ceph to settle after a reboot; a cluster still unhealthy, or a status that cannot be read, stops the run
   - [x] QEMU Guest Agent in-guest memory so `engine/rightsizing.py` can propose `mem-grow` for VMs (Phase 14.2)
 - [x] **12.4 Multi-site depth & time-of-day baselines**
@@ -1498,7 +1498,13 @@ See `roadmap.md` Phase 14. Wires the pieces Phases 12 and 13 left built on one s
   - [x] `discover usage` reads every running VM and `record_guest_memory` keeps the hour's peak of `MemTotal - MemAvailable` in the newest hourly sample's `extra` (`guest_mem_used_max`, `guest_mem_total`). It never creates a row, and an RRD re-roll of the bucket keeps the keys
   - [x] `plan rightsize`: a VM's `mem-grow` is judged only on the in-guest series (`MIN_SAMPLES` readings, p95 at or above 90% of the guest's `MemTotal`), and proposes more than the current allocation. The hypervisor series still drives `mem-shrink`
   - [ ] Live: the read ran against the lab 12/19/2026 (8 of 8 running VMs answered); a verdict needs a week of hourly readings
-- [ ] **14.3 Playbook-drafted maintenance runs; Kubernetes-only upgrade command**
+- [x] **14.3 Playbook-drafted maintenance runs; Kubernetes-only upgrade command**
+  - [x] A playbook's `Draft` names the run it belongs to (`MaintenancePlan`: plane, node, version) from the finding's fields. `run_playbooks(planner=...)` hands that to a planner, which reads the fleet and plans the run (`engine/maintenance.py::draft_run_for_finding`); the playbooks themselves still do no I/O
+  - [x] The daemon's playbook pass supplies the planner (`--maintenance-runs`, on by default). A drafted run is `created_by` `playbook`; its steps are `maintenance:playbook` proposals tied to the finding, so the usual live/cooldown guards hold and the approval listener does not ask about steps one by one. The operator starts it with `helper maintenance run <id>`, through the same per-step gates as a hand-planned run
+  - [x] One drafted run per plane at a time; later findings wait. A run that cannot be planned (unknown host, no SSH credentials, source down) leaves nothing behind and the single step is drafted as before, with the reason reported. A drafted run nobody started is aborted when its finding resolves
+  - [x] `helper maintenance plan-talos <cp> --kubernetes X` without `--to` plans the Kubernetes upgrade alone (MCP `plan_talos_maintenance_run`: `version` is now optional)
+  - [ ] A notification that a run was drafted, and approving a whole run from the phone. Today the run shows in `maintenance list` and on the finding
+  - [ ] Live: waits on a node with updates pending
 - [ ] **14.4 Parity and hygiene**: restore drill through MCP; close #77; reconcile stale boxes in this file; print-warden live validation
 
 ## Phase 15 — NetBox Deep Sync

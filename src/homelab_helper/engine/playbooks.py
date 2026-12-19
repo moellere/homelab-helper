@@ -29,7 +29,7 @@ other proposal. Five guards keep this from looping or asking about noise:
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -57,13 +57,44 @@ DEFAULT_MIN_AGE = timedelta(minutes=15)
 
 
 @dataclass(frozen=True)
+class MaintenancePlan:
+    """Which maintenance run a finding calls for. Fields only: planning reads the fleet."""
+
+    plane: str
+    node: str
+    version: str | None = None
+
+    @property
+    def command(self) -> str:
+        if self.plane == "talos":
+            return f"helper maintenance plan-talos {self.node} --to {self.version}"
+        return f"helper maintenance plan {self.node}"
+
+
+@dataclass(frozen=True)
+class PlannedRun:
+    """A planner's answer for one finding."""
+
+    run_id: str | None = None
+    reason: str | None = None
+    """Why no run was planned. The single-step draft is made instead."""
+    deferred: bool = False
+    """Another drafted run is still open: draft nothing for this finding yet."""
+
+
+MaintenancePlanner = Callable[
+    ["AsyncSession", MaintenancePlan, ReconciliationFinding], Awaitable[PlannedRun]
+]
+
+
+@dataclass(frozen=True)
 class Draft:
     artifact: dict[str, Any]
     title: str
     blast_radius: str
     summary: str
-    maintenance_command: str | None = None
-    """Optional ``helper maintenance plan ...`` CLI command for rolling multi-step execution."""
+    maintenance: MaintenancePlan | None = None
+    """The rolling run this single step belongs to, when the fix is a whole-node procedure."""
 
 
 Builder = Callable[[ReconciliationFinding], Draft | None]
@@ -214,7 +245,7 @@ def _node_update(finding: ReconciliationFinding) -> Draft | None:
             "(migrate its guests off) — the executor refuses an undrained node. There is no "
             "rollback: a package upgrade has no inverse, so this never runs unattended."
         ),
-        maintenance_command=f"helper maintenance plan {node}",
+        maintenance=MaintenancePlan(plane="proxmox", node=node),
     )
 
 
@@ -244,7 +275,7 @@ def _cluster_upgrade(finding: ReconciliationFinding) -> Draft | None:
                     f"Upgrade Talos on {first} to {target_version} "
                     f"(or plan the full rolling run across {', '.join(nodes)})."
                 ),
-                maintenance_command=f"helper maintenance plan-talos {first} --to {target_version}",
+                maintenance=MaintenancePlan(plane="talos", node=first, version=target_version),
             )
         artifact = build_k8s_upgrade_artifact(control_plane=first, version=target_version)
         return Draft(
@@ -359,6 +390,12 @@ class PlaybookResult:
     """Pending playbook proposals expired because their finding resolved."""
     skipped_done: list[str] = field(default_factory=list)
     """Findings whose identical action was already executed (awaiting its effect)."""
+    drafted_runs: list[str] = field(default_factory=list)
+    """``"<playbook> → run <id>"`` per maintenance run drafted in place of a single step."""
+    runs_not_planned: list[str] = field(default_factory=list)
+    """``"<fingerprint>: <reason>"`` where a run could not be planned and the step was drafted."""
+    runs_deferred: list[str] = field(default_factory=list)
+    """Findings waiting on another drafted run to finish."""
     no_playbook: int = 0
 
 
@@ -446,8 +483,14 @@ async def run_playbooks(
     when: datetime | None = None,
     cooldown: timedelta = DEFAULT_COOLDOWN,
     min_age: timedelta = DEFAULT_MIN_AGE,
+    planner: MaintenancePlanner | None = None,
 ) -> PlaybookResult:
-    """Draft a proposal for every OPEN finding a playbook covers, with the guards above."""
+    """Draft a proposal for every OPEN finding a playbook covers, with the guards above.
+
+    With a ``planner``, a draft that belongs to a rolling procedure becomes the
+    whole maintenance run instead of its one step. The planner reads the fleet;
+    this function and the playbooks still decide only from the finding's fields.
+    """
     now = when or datetime.now(UTC)
     result = PlaybookResult()
     result.withdrawn = await _withdraw_stale(session, now)
@@ -484,6 +527,24 @@ async def run_playbooks(
         if not pb.redraft_after_success and await _already_done(session, finding, draft.artifact):
             result.skipped_done.append(finding.fingerprint)
             continue
+        if planner is not None and draft.maintenance is not None:
+            planned = await planner(session, draft.maintenance, finding)
+            if planned.deferred:
+                result.runs_deferred.append(finding.fingerprint)
+                continue
+            if planned.run_id is not None:
+                finding.proposed_actions = [
+                    *[a for a in (finding.proposed_actions or []) if a.get("playbook") != pb.name],
+                    {
+                        "summary": f"Maintenance run drafted for {draft.maintenance.node}.",
+                        "playbook": pb.name,
+                        "maintenance_run_id": planned.run_id,
+                        "maintenance_command": f"helper maintenance run {planned.run_id[:8]}",
+                    },
+                ]
+                result.drafted_runs.append(f"{pb.name} → run {planned.run_id}")
+                continue
+            result.runs_not_planned.append(f"{finding.fingerprint}: {planned.reason}")
         proposal = ProposalLog(
             proposed_by=f"playbook:{pb.name}",
             finding_id=finding.id,
@@ -500,8 +561,8 @@ async def run_playbooks(
             "playbook": pb.name,
             "proposal_id": str(proposal.id),
         }
-        if draft.maintenance_command:
-            action_entry["maintenance_command"] = draft.maintenance_command
+        if draft.maintenance is not None:
+            action_entry["maintenance_command"] = draft.maintenance.command
         finding.proposed_actions = [
             *[a for a in (finding.proposed_actions or []) if a.get("playbook") != pb.name],
             action_entry,
@@ -516,6 +577,9 @@ __all__ = [
     "DEFAULT_MIN_AGE",
     "PLAYBOOKS",
     "Draft",
+    "MaintenancePlan",
+    "MaintenancePlanner",
+    "PlannedRun",
     "Playbook",
     "PlaybookResult",
     "playbook_for",

@@ -787,7 +787,7 @@ def test_daemon_once_runs_each_job(tmp_path, monkeypatch) -> None:
         seen.append(f"discovery:{','.join(sources)}")
         return {"k8s": {"nodes_seen": 0}}
 
-    async def fake_playbooks():
+    async def fake_playbooks(*, maintenance_runs: bool = True):
         seen.append("playbooks")
         return {"drafted": []}
 

@@ -36,6 +36,10 @@ OIDC provider that issues JWT access tokens).
    a comma-separated allowlist; a token in none of them is refused.
    `HOMELAB_HELPER_MCP_OAUTH_JWKS_URL` is read from the issuer's
    `/.well-known/openid-configuration` unless set, and
+   `HOMELAB_HELPER_MCP_OAUTH_SCOPES` (default `openid profile`) is what the
+   server tells a client to ask for. It must include the scope that puts the
+   groups in the token: a client that asks for no scope gets a token without
+   them and is refused.
    `HOMELAB_HELPER_MCP_OAUTH_GROUPS_CLAIM` (default `groups`) is where the
    token lists groups.
 4. **Client.** Add the `RESOURCE` URL as a custom connector. If the provider

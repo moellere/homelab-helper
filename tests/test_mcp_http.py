@@ -95,6 +95,9 @@ async def test_unsigned_request_is_told_where_to_sign_in(restore_server: None) -
         meta = (await c.get("/.well-known/oauth-protected-resource/mcp")).json()
         assert meta["resource"] == CFG.resource
         assert meta["authorization_servers"] == [CFG.issuer]
+        # A client asks for what is listed here; with nothing listed it gets a
+        # token without groups and can never get in.
+        assert meta["scopes_supported"] == ["openid", "profile"]
 
 
 async def test_only_a_token_for_us_from_an_allowed_group_gets_in(restore_server: None) -> None:

@@ -71,7 +71,7 @@ The rest of Phase 1, and all of Phase 6, is below.
     rows into NetBox and writes `netbox_cluster_id`/`netbox_vm_id` back, so
     re-syncs match by id (rename-safe). Completes the Proxmox→harness→NetBox
     round-trip. `--dry-run` previews + rolls back.
-  - [ ] (Phase 15) Interfaces and IPs landed in 15.2 (`sync-network`); VLANs / Prefixes / Services are 15.3
+  - [x] (Phase 15) Interfaces and IPs (`sync-network`), VLANs and prefixes (`sync-vlans`), Services (`sync-services`), all behind the ownership tag
   - [x] **InventoryItem CRUD + reconciler write path**: list / create / update / delete via `/api/dcim/inventory-items/`; `sync_inventory_items(device_id, placements)` diffs against existing `discovered=True` items (slot label = diff key) and applies create/update/delete. `helper netbox sync-host` now runs both passes by default (`--skip-fields` / `--skip-inventory` for either alone). Human-edited InventoryItems are invisible to the sync because the list query passes `discovered=true` — sync never reaps an operator's hand-entered row.
   - [x] `NETBOX_DIVERGENCE` finding on hand-edit conflict (skip write, never
     overwrite) — three-way merge in the VM sync: a per-VM `netbox_baseline`
@@ -1502,7 +1502,7 @@ See `roadmap.md` Phase 14. Wires the pieces Phases 12 and 13 left built on one s
 
 ## Phase 15 — NetBox Deep Sync
 
-See `roadmap.md` Phase 15. 15.1 and 15.2 built; no NetBox in the operator's lab, so neither has run live.
+See `roadmap.md` Phase 15. Build complete; no NetBox in the operator's lab, so none of it has run live.
 
 - [x] **15.1 Ownership marker and a sync core that only touches marked objects** (`adapters/netbox_owned.py`)
   - [x] The marker is the NetBox tag `homelab-helper`; `helper netbox bootstrap` creates it. An object is the harness's when it carries the tag, and removing the tag hands it to the operator
@@ -1513,7 +1513,11 @@ See `roadmap.md` Phase 15. 15.1 and 15.2 built; no NetBox in the operator's lab,
   - [x] Global addresses as IPAddresses assigned to their interface; loopback and link-local dropped. An address NetBox already holds elsewhere is a conflict. An owned interface that left the host is kept when it has a cable or an operator's address
   - [x] The Device's primary IP is proposed in the output when unset, never written. Exit code 3 on conflicts
   - [ ] Live against a real NetBox (4.x), including the MAC question
-- [ ] **15.3** VLANs, prefixes, `Service` / `ServiceEndpoint`
+- [x] **15.3 VLANs, prefixes and services**
+  - [x] `helper netbox sync-vlans [--dry-run]`: each UniFi controller's enabled, non-WAN networks, read live, as VLANs (by VID) and prefixes (the subnet's network, linked to its VLAN). An owned object names its controller in its description, so two controllers that both carry VLAN 10 or the same subnet never see or delete each other's rows. An unreachable controller, or one that answers with no networks, deletes nothing
+  - [x] `helper netbox sync-services <host> [--dry-run]`: the TCP ports the last `discover network` fingerprinted on the host's addresses, as Services on its Device (`<port>/tcp`, named from the fingerprint). The internal `ServiceEndpoint` hostnames that resolve to the host go in the description. A host no scan reached is skipped, never emptied. The parent is written as `parent_object_*` on NetBox 4.3 and later, `device` before
+  - [ ] Not built: writing `Service.netbox_service_id` back (a harness Service is a name with endpoints on both sides of the DNS split; a NetBox Service is a port on a device, so they do not map one to one), VLAN groups and sites, and prefixes from sources other than UniFi
+  - [ ] Live against a real NetBox
 
 ## Phase 16 — Web UI
 

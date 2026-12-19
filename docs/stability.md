@@ -78,7 +78,7 @@ every option.
 | `host` | `intent` `retire` `show` |
 | `maintenance` | `abort` `list` `plan` `plan-talos` `run` `show` |
 | `mcp` | `serve` `tools` |
-| `netbox` | `bootstrap` `health` `sync-cluster` `sync-host` `sync-network` |
+| `netbox` | `bootstrap` `health` `sync-cluster` `sync-host` `sync-network` `sync-services` `sync-vlans` |
 | `onboard` | — |
 | `part` | `merge` `show` |
 | `plan` | `add-workload` `path` `rebalance` `rightsize` `surplus` `workloads` |
@@ -240,8 +240,8 @@ are added by a later bootstrap, which is idempotent. The harness never
 creates, renames or deletes a Device, and never writes a field NetBox owns.
 The [field reference](netbox-custom-fields.md) says who writes each one.
 
-The tag `homelab-helper` (slug the same) marks the interfaces and addresses
-`helper netbox sync-network` created. That slug stays, and the rule with it:
+The tag `homelab-helper` (slug the same) marks the interfaces, addresses,
+Services, VLANs and prefixes the `helper netbox sync-*` commands created. That slug stays, and the rule with it:
 an object without the tag is never patched or deleted, whatever its name.
 
 ## Python versions

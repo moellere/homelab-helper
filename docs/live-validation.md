@@ -555,7 +555,7 @@ shape — see the asymmetric fixture under P4-AC2.
 | P14-AC2 guest-agent memory | partial, 12/19/2026, reads only | Every running VM (8 of 8) answered the `/proc/meminfo` read through its guest agent, Talos nodes included. One node the hypervisor showed 96% full was 71% in use by its own kernel's count. A `mem-grow` verdict needs a week of hourly readings. |
 | P14-AC3 playbook-drafted maintenance run | ⏳ waits on updates | Needs a node with packages pending. |
 | P14-AC4 restore drill over MCP, print-warden | ✅ 12/19/2026, reads only | The print-warden source read a live warden (status api 1) into a scratch database and opened the two findings it should: a Klipper shutdown with its classified cause, and an available update. The MCP restore drill is covered by tests only. |
-| P15-AC1..AC3 owned NetBox sync (interfaces, addresses) | ☐ not run | No NetBox in the operator's lab. Covered by tests against a fake NetBox seeded with same-named operator objects; a live run should also settle whether 4.2+ wants MAC addresses as their own objects. |
+| P15-AC1..AC3 owned NetBox sync (interfaces, addresses, Services, VLANs, prefixes) | ☐ not run | No NetBox in the operator's lab. Covered by tests against a fake NetBox seeded with same-named operator objects; a live run should also settle whether 4.2+ wants MAC addresses as their own objects. |
 
 Open as of 10/12/2026:
 

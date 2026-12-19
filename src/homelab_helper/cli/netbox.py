@@ -10,13 +10,15 @@ Reads credentials from the environment (``HOMELAB_HELPER_NETBOX_URL`` and
                      NetBox Device.
 - ``sync-cluster`` — upsert a cluster's guests.
 - ``sync-network`` — a host's interfaces and addresses, as harness-owned objects.
+- ``sync-services`` — a host's fingerprinted ports, as harness-owned Services.
+- ``sync-vlans``   — the UniFi networks, as harness-owned VLANs and prefixes.
 """
 
 from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import httpx
 import typer
@@ -27,6 +29,7 @@ from sqlalchemy import select
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
+from homelab_helper.adapters import factories
 from homelab_helper.adapters.netbox import (
     NetBoxAdapter,
     NetBoxAPIError,
@@ -42,9 +45,20 @@ from homelab_helper.adapters.netbox_owned import (
     OwnedSyncResult,
     OwnerTagMissingError,
     sync_device_network,
+    sync_device_services,
+    sync_networks,
 )
+from homelab_helper.adapters.unifi import UniFiAPIError, UniFiConfigError
 from homelab_helper.config import database_url as _database_url
-from homelab_helper.db.models import Cluster, Host, PhysicalPart, Placement
+from homelab_helper.db.enums import ResolutionScope
+from homelab_helper.db.models import (
+    Cluster,
+    Host,
+    Observation,
+    PhysicalPart,
+    Placement,
+    ServiceEndpoint,
+)
 from homelab_helper.db.session import make_engine, make_sessionmaker
 from homelab_helper.engine.netbox_vm_sync import sync_cluster_to_netbox
 from homelab_helper.engine.reconciler import latest_host_observation
@@ -395,6 +409,162 @@ def netbox_sync_network(
             return 3 if result.conflicts else 0
         finally:
             await db_engine.dispose()
+
+    raise typer.Exit(code=asyncio.run(_go()))
+
+
+async def _host_addresses(session: AsyncSession, host: Host) -> list[str]:
+    """The host's primary IP and every global address it last reported."""
+    ips = [host.primary_ip] if host.primary_ip else []
+    observed = await latest_host_observation(session, host.id, "host.network.interfaces")
+    for iface in observed if isinstance(observed, list) else []:
+        ips.extend(a.get("ip") for a in iface.get("addresses") or [] if a.get("ip"))
+    return list(dict.fromkeys(ips))
+
+
+async def _fingerprints(session: AsyncSession, ips: list[str]) -> list[dict[str, Any]] | None:
+    """The newest ``network.host.services`` reading per address; ``None`` when none was scanned."""
+    found: list[dict[str, Any]] | None = None
+    for ip in ips:
+        value = (
+            await session.execute(
+                select(Observation.value)
+                .where(Observation.key == "network.host.services", Observation.target_id == ip)
+                .order_by(Observation.recorded_at.desc(), Observation.id.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if isinstance(value, list):
+            found = [*(found or []), *value]
+    return found
+
+
+@netbox_app.command(name="sync-services")
+def netbox_sync_services(
+    hostname: str = typer.Argument(..., help="Harness hostname (must exist locally)."),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Print what would happen without sending writes to NetBox."
+    ),
+) -> None:
+    """Mirror a host's fingerprinted TCP ports as Services on its NetBox Device.
+
+    Reads the last ``helper discover network`` fingerprint of the host's
+    addresses; the internal DNS names that resolve to it go in each Service's
+    description. Only Services carrying the ``homelab-helper`` tag are changed
+    or deleted. A host no scan has reached is skipped, never emptied.
+    """
+
+    async def _go() -> int:
+        db_engine = make_engine(_database_url())
+        try:
+            sm = make_sessionmaker(db_engine)
+            async with sm() as session:
+                host = (
+                    await session.execute(select(Host).where(Host.hostname == hostname))
+                ).scalar_one_or_none()
+                if host is None:
+                    console.print(f"[red]no harness Host named {hostname!r}[/red]")
+                    return 2
+                ips = await _host_addresses(session, host)
+                fingerprints = await _fingerprints(session, ips)
+                names = (
+                    (
+                        await session.execute(
+                            select(ServiceEndpoint.hostname).where(
+                                ServiceEndpoint.scope == ResolutionScope.INTERNAL,
+                                ServiceEndpoint.ip.in_(ips),
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+            if fingerprints is None:
+                console.print(
+                    f"[yellow]skipped:[/yellow] no network fingerprint of {hostname!r}. "
+                    "Run `helper discover network <cidr>` first."
+                )
+                return 1
+            adapter = _load_adapter()
+            try:
+                device = await adapter.get_device_by_name(hostname)
+                if device is None:
+                    console.print(
+                        f"[yellow]skipped:[/yellow] no NetBox Device named {hostname!r}. "
+                        "Create the Device in NetBox first, then re-run."
+                    )
+                    return 0
+                result = await sync_device_services(
+                    adapter, device, fingerprints, hostnames=list(names), dry_run=dry_run
+                )
+            except OwnerTagMissingError as exc:
+                console.print(f"[red]{exc}[/red]")
+                return 2
+            except NetBoxAPIError as exc:
+                console.print(f"[red]NetBox API error:[/red] {exc}")
+                return 1
+            finally:
+                await adapter.aclose()
+            _print_owned(result, dry_run=dry_run)
+            return 3 if result.conflicts else 0
+        finally:
+            await db_engine.dispose()
+
+    raise typer.Exit(code=asyncio.run(_go()))
+
+
+@netbox_app.command(name="sync-vlans")
+def netbox_sync_vlans(
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Print what would happen without sending writes to NetBox."
+    ),
+) -> None:
+    """Mirror each UniFi controller's networks as VLANs and prefixes in NetBox.
+
+    Reads the controllers live (a read). Each owned VLAN and prefix names its
+    controller in its description, so one controller's sync never deletes
+    another's. A controller that is unreachable, or answers with no networks,
+    deletes nothing. Only objects carrying the ``homelab-helper`` tag are
+    changed or deleted.
+    """
+
+    async def _go() -> int:
+        try:
+            controllers = factories.unifi_all()
+        except UniFiConfigError as exc:
+            console.print(f"[red]config error:[/red] {exc}")
+            return 2
+        adapter = _load_adapter()
+        code = 0
+        try:
+            for controller in controllers:
+                source = f"unifi/{controller.config.name}"
+                try:
+                    networks = await controller.list_networks()
+                except (UniFiAPIError, httpx.HTTPError) as exc:
+                    console.print(f"[red]{source} unreachable:[/red] {exc}")
+                    code = 1
+                    continue
+                finally:
+                    await controller.aclose()
+                try:
+                    result = await sync_networks(adapter, source, networks, dry_run=dry_run)
+                except OwnerTagMissingError as exc:
+                    console.print(f"[red]{exc}[/red]")
+                    return 2
+                except NetBoxAPIError as exc:
+                    console.print(f"[red]NetBox API error:[/red] {exc}")
+                    return 1
+                console.print(f"[bold]{source}[/bold]")
+                _print_owned(result.vlans, dry_run=dry_run)
+                _print_owned(result.prefixes, dry_run=dry_run)
+                if not result.reaped:
+                    console.print("  [dim]no networks reported; nothing deleted[/dim]")
+                if result.conflicts and code == 0:
+                    code = 3
+        finally:
+            await adapter.aclose()
+        return code
 
     raise typer.Exit(code=asyncio.run(_go()))
 

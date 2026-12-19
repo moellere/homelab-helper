@@ -381,3 +381,185 @@ async def sync_device_network(
 
     result.proposed_primary_ip = _propose_primary(device, want_addr_names, preferred_ip)
     return result
+
+
+# ------------------------------------------------------- VLANs and prefixes
+
+
+def network_scope(source: str) -> str:
+    """The description that ties an owned VLAN or prefix to the source it came from."""
+    return f"{OWNER_TAG_SLUG}: {source}"
+
+
+def desired_vlans(networks: list[dict[str, Any]], scope: str) -> dict[str, dict[str, Any]]:
+    """``{"<vid>": payload}`` for the enabled, tagged, non-WAN networks of one source."""
+    out: dict[str, dict[str, Any]] = {}
+    for net in networks:
+        vid = net.get("vlan_id")
+        if not isinstance(vid, int) or not net.get("enabled", True) or net.get("purpose") == "wan":
+            continue
+        out[str(vid)] = {
+            "vid": vid,
+            "name": str(net.get("name") or f"vlan-{vid}")[:64],
+            "status": "active",
+            "description": scope,
+        }
+    return out
+
+
+def desired_prefixes(networks: list[dict[str, Any]], scope: str) -> dict[str, dict[str, Any]]:
+    """``{cidr: payload}``; ``_vid`` names the VLAN the prefix rides, when it has one."""
+    out: dict[str, dict[str, Any]] = {}
+    for net in networks:
+        if not net.get("enabled", True) or net.get("purpose") == "wan":
+            continue
+        try:
+            cidr = ipaddress.ip_interface(str(net.get("subnet"))).network
+        except ValueError:
+            continue
+        vid = net.get("vlan_id")
+        out[str(cidr)] = {
+            "prefix": str(cidr),
+            "status": "active",
+            "description": scope,
+            "_vid": vid if isinstance(vid, int) else None,
+        }
+    return out
+
+
+def _in_scope(rows: list[dict[str, Any]], key: str, scope: str) -> dict[str, dict[str, Any]]:
+    """An operator's rows always count; an owned row only when it is this source's."""
+    return {
+        str(row[key]): row for row in rows if not is_owned(row) or row.get("description") == scope
+    }
+
+
+@dataclass
+class VlanSyncResult:
+    vlans: OwnedSyncResult = field(default_factory=lambda: OwnedSyncResult("vlan"))
+    prefixes: OwnedSyncResult = field(default_factory=lambda: OwnedSyncResult("prefix"))
+    reaped: bool = True
+    """False when the source reported no networks: nothing is deleted on an empty answer."""
+
+    @property
+    def conflicts(self) -> int:
+        return len(self.vlans.conflicts) + len(self.prefixes.conflicts)
+
+
+async def sync_networks(
+    adapter: NetBoxAdapter,
+    source: str,
+    networks: list[dict[str, Any]],
+    *,
+    dry_run: bool = False,
+) -> VlanSyncResult:
+    """Project one source's networks (UniFi-shaped rows) as VLANs and prefixes.
+
+    Two sources may both carry VLAN 10 or the same subnet, so an owned object
+    belongs to the source named in its description and another source's sync
+    neither sees nor deletes it.
+    """
+    sync = OwnedSync(adapter, dry_run=dry_run)
+    result = VlanSyncResult()
+    scope = network_scope(source)
+
+    want_vlans = desired_vlans(networks, scope)
+    have_vlans = _in_scope(await adapter._paginate("/api/ipam/vlans/"), "vid", scope)
+    vlan_ids = await sync.upsert(
+        result.vlans, "/api/ipam/vlans/", have_vlans, want_vlans, compared=("name",)
+    )
+
+    want_prefixes: dict[str, dict[str, Any]] = {}
+    for cidr, payload in desired_prefixes(networks, scope).items():
+        vid = payload.pop("_vid")
+        if vid is not None and str(vid) in vlan_ids:
+            payload["vlan"] = vlan_ids[str(vid)]
+        want_prefixes[cidr] = payload
+    have_prefixes = _in_scope(await adapter._paginate("/api/ipam/prefixes/"), "prefix", scope)
+    await sync.upsert(
+        result.prefixes, "/api/ipam/prefixes/", have_prefixes, want_prefixes, compared=("vlan",)
+    )
+
+    if not networks:
+        result.reaped = False
+        return result
+    await sync.reap(result.prefixes, "/api/ipam/prefixes/", have_prefixes, want_prefixes)
+    await sync.reap(result.vlans, "/api/ipam/vlans/", have_vlans, want_vlans)
+    return result
+
+
+# ------------------------------------------------------------------ services
+
+_SERVICE_PARENT_GFK_SINCE = (4, 3)
+_NAME_MAX = 100
+_DESCRIPTION_MAX = 200
+
+
+def parse_version(raw: Any) -> tuple[int, int]:
+    """``"4.3.1"`` → ``(4, 3)``; anything unreadable sorts as the newest layout."""
+    try:
+        major, minor = str(raw).split(".")[:2]
+        return int(major), int("".join(ch for ch in minor if ch.isdigit()))
+    except ValueError:
+        return (99, 0)
+
+
+def desired_services(
+    fingerprints: list[dict[str, Any]], hostnames: list[str]
+) -> dict[str, dict[str, Any]]:
+    """``{"<port>/tcp": payload}`` from a host's fingerprinted ports (no parent yet)."""
+    description = ", ".join(sorted(set(hostnames)))[:_DESCRIPTION_MAX]
+    out: dict[str, dict[str, Any]] = {}
+    for fp in fingerprints:
+        port = fp.get("port")
+        if not isinstance(port, int):
+            continue
+        out[f"{port}/tcp"] = {
+            "name": str(fp.get("service") or fp.get("hint") or f"tcp-{port}")[:_NAME_MAX],
+            "protocol": "tcp",
+            "ports": [port],
+            "description": description,
+        }
+    return out
+
+
+def _service_key(row: Mapping[str, Any]) -> str:
+    ports = row.get("ports") or []
+    return (
+        f"{ports[0] if len(ports) == 1 else ','.join(map(str, ports))}/{_flat(row.get('protocol'))}"
+    )
+
+
+async def sync_device_services(
+    adapter: NetBoxAdapter,
+    device: Mapping[str, Any],
+    fingerprints: list[dict[str, Any]],
+    *,
+    hostnames: list[str] | None = None,
+    dry_run: bool = False,
+) -> OwnedSyncResult:
+    """Project a host's fingerprinted TCP ports as NetBox Services on its Device.
+
+    ``hostnames`` are the internal DNS names that resolve to the host; they
+    land in each Service's description, which is where NetBox can show them.
+    """
+    sync = OwnedSync(adapter, dry_run=dry_run)
+    result = OwnedSyncResult("service")
+    device_id = int(device["id"])
+    version = parse_version((await adapter.health_check()).get("netbox-version"))
+    parent: dict[str, Any] = (
+        {"parent_object_type": "dcim.device", "parent_object_id": device_id}
+        if version >= _SERVICE_PARENT_GFK_SINCE
+        else {"device": device_id}
+    )
+    want = {
+        key: {**payload, **parent}
+        for key, payload in desired_services(fingerprints, hostnames or []).items()
+    }
+    have = {
+        _service_key(row): row
+        for row in await adapter._paginate("/api/ipam/services/", params={"device_id": device_id})
+    }
+    await sync.upsert(result, "/api/ipam/services/", have, want, compared=("name", "description"))
+    await sync.reap(result, "/api/ipam/services/", have, want)
+    return result

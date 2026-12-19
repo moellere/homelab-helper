@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from mcp.server.auth.provider import AccessToken
@@ -35,12 +35,15 @@ from pydantic import AnyHttpUrl
 from homelab_helper.oidc import TokenChecker
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from mcp.server.mcpserver import MCPServer
     from starlette.applications import Starlette
 
 PREFIX = "HOMELAB_HELPER_MCP_OAUTH_"
 LOOPBACK = frozenset({"127.0.0.1", "::1", "localhost"})
 REMOTE_HIDDEN_TOOLS = ("execute_proposal", "execute_maintenance_run")
+DEFAULT_SCOPES = ("openid", "profile")
 
 
 class McpHttpConfigError(RuntimeError):
@@ -55,6 +58,8 @@ class OAuthConfig:
     groups: frozenset[str]
     groups_claim: str = "groups"
     jwks_url: str | None = None
+    scopes: tuple[str, ...] = DEFAULT_SCOPES
+    """Advertised in the resource metadata, so a client asks for the scope that carries the groups."""
 
     @classmethod
     def from_env(cls) -> OAuthConfig | None:
@@ -86,11 +91,16 @@ class OAuthConfig:
             groups=groups,
             groups_claim=get("GROUPS_CLAIM") or "groups",
             jwks_url=get("JWKS_URL") or None,
+            scopes=tuple(get("SCOPES").split()) or DEFAULT_SCOPES,
         )
 
 
 class JwtVerifier(TokenChecker):
     """The token check, in the shape the MCP SDK asks a resource server for."""
+
+    def __init__(self, cfg: OAuthConfig, *, key_for: Callable[[str], Any] | None = None) -> None:
+        super().__init__(cfg, key_for=key_for)
+        self._scopes = cfg.scopes
 
     async def verify_token(self, token: str) -> AccessToken | None:
         claims = await self.claims(token)
@@ -99,7 +109,9 @@ class JwtVerifier(TokenChecker):
         return AccessToken(
             token=token,
             client_id=str(claims.get("azp") or claims.get("client_id") or self._cfg.audience),
-            scopes=str(claims.get("scope") or "").split(),
+            # The gate is the groups claim, already checked. Not every provider puts
+            # `scope` in the token, so the advertised scopes count as held with it.
+            scopes=sorted({*str(claims.get("scope") or "").split(), *self._scopes}),
             expires_at=int(claims["exp"]),
             subject=str(claims.get("sub") or "") or None,
         )
@@ -136,7 +148,7 @@ def build_http_app(
         server.settings.auth = AuthSettings(
             issuer_url=AnyHttpUrl(oauth.issuer),
             resource_server_url=AnyHttpUrl(oauth.resource),
-            required_scopes=[],
+            required_scopes=list(oauth.scopes),
         )
         # The SDK reads the verifier from the server when it builds the app.
         server._token_verifier = verifier or JwtVerifier(oauth)

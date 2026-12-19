@@ -1456,7 +1456,7 @@ See `roadmap.md` Phase 12. Closes the four structural seams across Kubernetes wo
   - [x] Rolling-upgrade playbooks (`pve-updates`, `talos-eol`, `k8s-eol`) draft the single step and, for the first two, name the `helper maintenance plan…` command for the whole run
   - [ ] A playbook that drafts the `MaintenanceRun` itself (a first version was removed: nothing called it), and a maintenance command for a Kubernetes-only upgrade (`plan-talos` needs `--to`)
   - [x] Proxmox maintenance post-reboot kernel currency check (`uname -r` vs `/lib/modules`) and a Ceph health gate between steps of `maintenance run`: `HEALTH_OK`, or a warning that is only the operator's own flags (`noout`), with no degraded objects. It waits up to ten minutes for Ceph to settle after a reboot; a cluster still unhealthy, or a status that cannot be read, stops the run
-  - [ ] QEMU Guest Agent in-guest memory probing so `engine/rightsizing.py` can propose `mem-grow` for VMs. The rightsizing side accepts a `guest_agent_memory` usage sample; nothing produces one yet (a reader that guessed at Proxmox fields was removed)
+  - [x] QEMU Guest Agent in-guest memory so `engine/rightsizing.py` can propose `mem-grow` for VMs (Phase 14.2)
 - [x] **12.4 Multi-site depth & time-of-day baselines**
   - [x] Hour-of-day / weekday percentile bands and per-subject `expected_window` declarations in `engine/baselines.py`
   - [x] Multi-instance Home Assistant support (`HOMELAB_HELPER_HASS_INSTANCES`) and `device_tracker.*` / device registry identity correlation
@@ -1493,7 +1493,11 @@ See `roadmap.md` Phase 14. Wires the pieces Phases 12 and 13 left built on one s
   - [x] `appliance-eol`: `discover versions` reads the openmediavault release (`OpenMediaVaultAdapter.system_information`) against a new `openmediavault` section of `data/os-eol.yaml` (each major's Debian base LTS end). RouterOS has no published dates, so it has no section and the router is not read. An unconfigured source is skipped silently; a configured one that fails leaves the category unobserved
   - [x] `guest-stopped` / `guest-restart-pending` (`engine/guest_state.py`, `DRIFT_CANDIDATE`, target `guest` = `<cluster>/<vmid>`): `discover proxmox --persist` and the daemon's `proxmox` source. Expected-on is Proxmox's own `onboot` flag; templates, locked guests (a stop-mode backup) and guests with a `STOPPED_BY_DESIGN` / `DECOMMISSIONING` intent are skipped. Restart-pending is a running VM whose pending view holds `cores`, `sockets`, `vcpus`, `memory` or `cpu`. Each guest is observed per category only when its read succeeded; a guest gone from a trusted listing resolves
   - [ ] Live: a real expiring certificate and a real stopped start-at-boot guest (the read path ran clean against the lab 12/19/2026: 20 guests evaluated, none stopped; OMV 8 read, in support)
-- [ ] **14.2 Guest-agent memory for VMs**
+- [x] **14.2 Guest-agent memory for VMs**
+  - [x] `ProxmoxAdapter.guest_meminfo`: a GET of `/proc/meminfo` through the agent's file-read, the path fixed in code. The balloon figures Proxmox reports (`free_mem`, and `mem` derived from it) count page cache as used, which is why the earlier reader was removed; `MemAvailable` does not
+  - [x] `discover usage` reads every running VM and `record_guest_memory` keeps the hour's peak of `MemTotal - MemAvailable` in the newest hourly sample's `extra` (`guest_mem_used_max`, `guest_mem_total`). It never creates a row, and an RRD re-roll of the bucket keeps the keys
+  - [x] `plan rightsize`: a VM's `mem-grow` is judged only on the in-guest series (`MIN_SAMPLES` readings, p95 at or above 90% of the guest's `MemTotal`), and proposes more than the current allocation. The hypervisor series still drives `mem-shrink`
+  - [ ] Live: the read ran against the lab 12/19/2026 (8 of 8 running VMs answered); a verdict needs a week of hourly readings
 - [ ] **14.3 Playbook-drafted maintenance runs; Kubernetes-only upgrade command**
 - [ ] **14.4 Parity and hygiene**: restore drill through MCP; close #77; reconcile stale boxes in this file; print-warden live validation
 

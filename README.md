@@ -353,8 +353,14 @@ guest — more cores where the CPU p95 runs hot, fewer where even the peak is lo
 less memory where the peak leaves a lot unused, and flags guests idle for the
 whole window. Each recommendation states the allocation, the observed p95 and
 peak, the window and the proposed value; a guest with under a week of history
-gets none. VM memory is only ever shrunk, never grown: Proxmox's figure for a VM
-includes the guest's page cache. `helper plan rebalance --basis usage` plans
+gets none. Proxmox's figure for a VM includes the guest's page cache, so on its
+own it only ever shrinks a VM. To grow one, `helper discover usage` also reads
+each running VM's `/proc/meminfo` through the QEMU guest agent (a read of that
+one fixed path; the API token needs the guest-agent file-read privilege) and
+keeps the hour's peak of memory the guest's kernel reports as unavailable. A VM
+with a week of those readings at 90% or more at p95 gets a `mem-grow`; a VM
+with no agent, or one that is not Linux, has no reading and is never grown.
+`helper plan rebalance --basis usage` plans
 migrations on observed memory instead of allocations. `--persist` records the
 recommendations as findings, and the `rightsize` playbook drafts each cores or
 memory change as a `resize` proposal (idle guests are reported, never drafted).

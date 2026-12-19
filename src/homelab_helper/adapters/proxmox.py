@@ -120,6 +120,21 @@ def parse_cluster_status(rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+_MEMINFO_KEYS = {"MemTotal": "total", "MemAvailable": "available"}
+
+
+def parse_meminfo(content: str) -> dict[str, int]:
+    """``MemTotal`` and ``MemAvailable`` from ``/proc/meminfo`` text, in bytes."""
+    out: dict[str, int] = {}
+    for line in content.splitlines():
+        name, _, rest = line.partition(":")
+        key = _MEMINFO_KEYS.get(name.strip())
+        fields = rest.split()
+        if key and fields and fields[0].isdigit():
+            out[key] = int(fields[0]) * 1024
+    return out
+
+
 def parse_vm_resource(raw: dict[str, Any]) -> dict[str, Any]:
     """Shape one ``/cluster/resources?type=vm`` row into a stable VM/LXC dict."""
     return {
@@ -288,6 +303,24 @@ class ProxmoxAdapter:
             rows = await self._request("GET", f"/nodes/{node}/qemu/{vmid}/pending") or []
             return {str(r.get("key")): r for r in rows if isinstance(r, dict)}
         return await self._request("GET", f"/nodes/{node}/{kind}/{vmid}/config") or {}
+
+    async def guest_meminfo(self, node: str, vmid: int) -> dict[str, int]:
+        """A running VM's own view of its memory, in bytes: ``total`` and ``available``.
+
+        Read-only: a GET of ``/proc/meminfo`` through the QEMU guest agent. The
+        path is fixed here, never a parameter, so this cannot become a way to
+        read arbitrary guest files. Raises when the agent is absent, the guest
+        is not Linux, or the token lacks the agent file-read privilege.
+        """
+        data = await self._request(
+            "GET", f"/nodes/{node}/qemu/{vmid}/agent/file-read", params={"file": "/proc/meminfo"}
+        )
+        parsed = parse_meminfo(str((data or {}).get("content") or ""))
+        if "total" not in parsed or "available" not in parsed:
+            raise ProxmoxAPIError(
+                502, "guest /proc/meminfo has no MemTotal/MemAvailable", method="GET", path="agent"
+            )
+        return parsed
 
     async def set_vm_config(self, node: str, vmid: int, kind: str, **options: Any) -> Any:
         """Change guest configuration keys (e.g. ``cpu="x86-64-v3"``). Executor-only.

@@ -185,3 +185,37 @@ async def test_a_result_that_is_no_task_id_is_returned_untouched() -> None:
     adapter = _adapter(handler)
     assert await adapter.create_snapshot("pve1", 101, "lxc", "pre") is None
     await adapter.aclose()
+
+
+def test_parse_meminfo_reads_total_and_available_in_bytes() -> None:
+    from homelab_helper.adapters.proxmox import parse_meminfo
+
+    text = "MemTotal:        3991920 kB\nMemFree:          100000 kB\nMemAvailable:    1151928 kB\n"
+    assert parse_meminfo(text) == {"total": 3991920 * 1024, "available": 1151928 * 1024}
+    assert parse_meminfo("garbage\nMemTotal: lots kB\n") == {}
+
+
+async def test_guest_meminfo_is_a_get_of_one_fixed_path() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if "/qemu/101/" in request.url.path:
+            return httpx.Response(200, json={"data": {"content": "MemTotal: 10 kB\n"}})
+        return httpx.Response(
+            200, json={"data": {"content": "MemTotal: 2048 kB\nMemAvailable: 1024 kB\n"}}
+        )
+
+    adapter = _adapter(handler)
+    try:
+        assert await adapter.guest_meminfo("pve1", 100) == {
+            "total": 2048 * 1024,
+            "available": 1024 * 1024,
+        }
+        with pytest.raises(ProxmoxAPIError):
+            await adapter.guest_meminfo("pve1", 101)  # an old kernel with no MemAvailable
+    finally:
+        await adapter.aclose()
+    assert {r.method for r in seen} == {"GET"}
+    assert seen[0].url.path.endswith("/nodes/pve1/qemu/100/agent/file-read")
+    assert seen[0].url.params["file"] == "/proc/meminfo"

@@ -81,6 +81,9 @@ GUEST_FIELDS = {
 STORAGE_FIELDS = {"used": "disk_used", "total": "disk_total"}
 """A pool's RRD carries only these two; 8.5 projects time-to-full from them."""
 WORKLOAD = "workload"
+GUEST_MEMORY_KEYS = frozenset({"guest_mem_used_max", "guest_mem_total"})
+"""``extra`` keys written by ``record_guest_memory``; an RRD re-roll of the bucket keeps them."""
+GUEST_MEMORY_BUCKET_AGE = timedelta(hours=2)
 NODE_EXTRA = ("iowait", "loadavg", "pressurecpusome", "pressurememorysome", "pressureiosome")
 _INT_COLUMNS = {"mem_used", "mem_total", "disk_used", "disk_total"}
 
@@ -215,9 +218,49 @@ async def record_usage(
         row.label = label
         for col, value in b.values.items():
             setattr(row, col, value)
-        row.extra = dict(b.extra)
+        kept = {k: v for k, v in (row.extra or {}).items() if k in GUEST_MEMORY_KEYS}
+        row.extra = {**kept, **b.extra}
     await session.flush()
     return result
+
+
+async def record_guest_memory(
+    session: AsyncSession,
+    subject_key: str,
+    *,
+    total: int,
+    available: int,
+    now: datetime | None = None,
+) -> bool:
+    """Note one in-guest memory reading on the guest's newest hourly sample.
+
+    The reading rides on a bucket the RRD rollup already wrote, never on a row
+    of its own: a row with no allocation would read as an allocation change and
+    cut the guest's history short. No recent bucket, no record.
+    """
+    moment = _naive_utc(now or datetime.now(UTC))
+    row = (
+        await session.execute(
+            select(UsageSample)
+            .where(
+                UsageSample.subject_type == "guest",
+                UsageSample.subject_key == subject_key,
+                UsageSample.resolution == HOUR,
+                UsageSample.ts >= moment - GUEST_MEMORY_BUCKET_AGE,
+            )
+            .order_by(UsageSample.ts.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if row is None or total <= 0:
+        return False
+    used = max(0, total - available)
+    extra = dict(row.extra or {})
+    extra["guest_mem_used_max"] = max(used, int(extra.get("guest_mem_used_max") or 0))
+    extra["guest_mem_total"] = total
+    row.extra = extra
+    await session.flush()
+    return True
 
 
 def workload_bucket(row: dict[str, Any], now: datetime) -> Bucket:
@@ -434,8 +477,15 @@ def _summary(subject_key: str, rows: list[UsageSample], resolution: str) -> dict
         "mem_peak": max(mem) if mem else None,
         "net_mean": sum(net) / len(net) if net else None,
     }
-    if (latest.extra or {}).get("guest_agent_memory"):
-        out["guest_agent_memory"] = True
+    guest = [float(v) for r in rows if (v := (r.extra or {}).get("guest_mem_used_max")) is not None]
+    guest_total = next(
+        (v for r in reversed(rows) if (v := (r.extra or {}).get("guest_mem_total"))), None
+    )
+    if guest and guest_total:
+        out["guest_mem_samples"] = len(guest)
+        out["guest_mem_total"] = int(guest_total)
+        out["guest_mem_p95"] = percentile(guest, P95)
+        out["guest_mem_peak"] = max(guest)
     return out
 
 
@@ -453,6 +503,7 @@ __all__ = [
     "percentile",
     "pool_history",
     "prune_usage",
+    "record_guest_memory",
     "record_usage",
     "record_workload_usage",
     "retention",

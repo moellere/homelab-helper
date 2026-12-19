@@ -78,6 +78,48 @@ def _round_up(value: float, step: int) -> int:
     return max(step, math.ceil(value / step) * step)
 
 
+def _vm_mem_grow(
+    key: str, label: str, s: dict[str, Any], total: int, window_days: int
+) -> list[CategoryIssue]:
+    """``mem-grow`` for a VM, judged only on what its own kernel reports as unavailable.
+
+    The hypervisor's figure counts the guest's page cache as used, so it cannot
+    tell a starved VM from a healthy one. Without ``MIN_SAMPLES`` in-guest
+    readings there is no verdict.
+    """
+    samples, guest_total = s.get("guest_mem_samples") or 0, s.get("guest_mem_total")
+    p95, peak = s.get("guest_mem_p95"), s.get("guest_mem_peak")
+    if samples < MIN_SAMPLES or not guest_total or p95 is None or peak is None:
+        return []
+    if p95 < MEM_GROW_P95 * guest_total:
+        return []
+    grown = max(_round_up(max(peak, p95) * MEM_HEADROOM, MEM_STEP), total + MEM_STEP)
+    return [
+        _issue(
+            category="mem-grow",
+            target_id=key,
+            severity=FindingSeverity.MEDIUM,
+            title=f"{label}: in-guest memory at {p95 / guest_total:.0%} p95 — propose {_gib(grown)}",
+            description=(
+                f"Over {window_days} days VM {label} had {_gib(p95)} in use at p95 (peak "
+                f"{_gib(peak)}) of the {_gib(guest_total)} its kernel sees, read through the "
+                f"QEMU guest agent with page cache excluded. It is allocated {_gib(total)}."
+            ),
+            evidence={
+                "allocated_bytes": total,
+                "guest_total_bytes": guest_total,
+                "mem_p95_bytes": round(p95),
+                "mem_peak_bytes": round(peak),
+                "guest_mem_samples": samples,
+                "window_days": window_days,
+                "guest_kind": "qemu",
+                "guest_agent_memory": True,
+                "proposed_bytes": grown,
+            },
+        )
+    ]
+
+
 def guest_issues(
     key: str, name: str, kind: str, s: dict[str, Any], window_days: int, node: str | None = None
 ) -> list[CategoryIssue]:
@@ -284,11 +326,8 @@ def _guest_rules(
                     evidence={**evidence, "proposed_bytes": proposed_mem},
                 )
             )
-        elif (
-            kind == "lxc" or bool(s.get("guest_agent_memory"))
-        ) and mem_p95 >= MEM_GROW_P95 * total:
+        elif kind == "lxc" and mem_p95 >= MEM_GROW_P95 * total:
             grown = _round_up(max(mem_peak, mem_p95) * MEM_HEADROOM, MEM_STEP)
-            label_kind = "VM (in-guest via QEMU Guest Agent)" if kind == "qemu" else "container"
             issues.append(
                 _issue(
                     category="mem-grow",
@@ -296,20 +335,14 @@ def _guest_rules(
                     severity=FindingSeverity.MEDIUM,
                     title=f"{label}: memory at {mem_p95 / total:.0%} p95 — propose {_gib(grown)}",
                     description=(
-                        f"Over {window_days} days {label_kind} {label} used {_gib(mem_p95)} at p95 "
+                        f"Over {window_days} days container {label} used {_gib(mem_p95)} at p95 "
                         f"(peak {_gib(mem_peak)}) of {_gib(total)}."
                     ),
-                    evidence={
-                        **evidence,
-                        "proposed_bytes": grown,
-                        **(
-                            {"guest_agent_memory": True}
-                            if kind == "qemu" and s.get("guest_agent_memory")
-                            else {}
-                        ),
-                    },
+                    evidence={**evidence, "proposed_bytes": grown},
                 )
             )
+        elif kind == "qemu":
+            issues += _vm_mem_grow(key, label, s, total, window_days)
 
     net = s.get("net_mean")
     if (

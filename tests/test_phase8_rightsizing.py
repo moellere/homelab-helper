@@ -87,13 +87,26 @@ def test_memory_shrink_needs_a_real_saving() -> None:
     assert "mem-shrink" not in _cats(small)  # would free < 1 GiB
 
 
-def test_vm_memory_never_grows_but_a_full_container_does() -> None:
+def test_a_vm_grows_only_on_its_own_kernels_reading_and_a_full_container_does() -> None:
     full = _summary(mem_total=12 * G, mem_p95=11.5 * G, mem_peak=11.6 * G)
+    # The hypervisor's figure includes page cache: on its own it never grows a VM.
     assert "mem-grow" not in _cats(guest_issues("lab/105", "ha", "qemu", full, 30))
-    qga = _cats(guest_issues("lab/105", "ha", "qemu", {**full, "guest_agent_memory": True}, 30))
+    guest = {"guest_mem_total": 11.6 * G, "guest_mem_p95": 11 * G, "guest_mem_peak": 11.2 * G}
+    few = {**full, **guest, "guest_mem_samples": 24}
+    assert "mem-grow" not in _cats(guest_issues("lab/105", "ha", "qemu", few, 30))
+    healthy = {**full, **guest, "guest_mem_samples": 400, "guest_mem_p95": 6 * G}
+    assert "mem-grow" not in _cats(guest_issues("lab/105", "ha", "qemu", healthy, 30))
+    starved = {**full, **guest, "guest_mem_samples": 400}
+    qga = _cats(guest_issues("lab/105", "ha", "qemu", starved, 30))
     assert qga["mem-grow"].severity is FindingSeverity.MEDIUM
     assert qga["mem-grow"].evidence["guest_agent_memory"] is True
-    assert "QEMU Guest Agent" in qga["mem-grow"].description
+    assert qga["mem-grow"].evidence["proposed_bytes"] == 14 * G  # 11.2 x 1.25, in 512 MiB steps
+    assert "guest agent" in qga["mem-grow"].description
+    # A proposal always exceeds the allocation, even when the in-guest peak x headroom does not.
+    tight = {**_summary(mem_total=4 * G), "guest_mem_samples": 400, "guest_mem_total": 3 * G}
+    tight |= {"guest_mem_p95": 2.8 * G, "guest_mem_peak": 2.9 * G}
+    grown = _cats(guest_issues("lab/9", "t", "qemu", tight, 30))["mem-grow"]
+    assert grown.evidence["proposed_bytes"] == 4 * G + 512 * 1024**2
     lxc = _cats(guest_issues("lab/200", "ct", "lxc", full, 30))
     assert lxc["mem-grow"].severity is FindingSeverity.MEDIUM
     assert lxc["mem-grow"].evidence["proposed_bytes"] > 12 * G

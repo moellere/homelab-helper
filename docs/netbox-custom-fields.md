@@ -13,6 +13,8 @@ helper netbox sync-host <hostname>     # push one Host's cf_* values and part pl
 helper netbox sync-cluster <cluster>   # sync a cluster's guests; write NetBox ids back
 helper netbox sync-network <hostname> --dry-run   # interfaces and addresses it would write
 helper netbox sync-network <hostname>             # write them, as harness-owned objects
+helper netbox sync-services <hostname> [--dry-run]  # fingerprinted ports as Services
+helper netbox sync-vlans [--dry-run]                # UniFi networks as VLANs and prefixes
 ```
 
 `sync-host` on a hostname with no Device is a clear "create the Device, then
@@ -82,6 +84,21 @@ is attached to it or it carries an address you entered. The Device's primary
 IP is yours: when it is unset the command names the candidate and stops there.
 `--dry-run` prints the same lines and sends no write; the exit code is 3 when
 anything was reported as a conflict.
+
+`sync-services` and `sync-vlans` follow the same rule:
+
+- **Services** (`sync-services <hostname>`): each TCP port the last
+  `helper discover network` fingerprinted on the host's addresses becomes a
+  Service on its Device, named from the fingerprint. The internal DNS names
+  that resolve to the host are listed in the description. A host no scan has
+  reached is skipped, never emptied.
+- **VLANs and prefixes** (`sync-vlans`): each UniFi controller's enabled,
+  non-WAN networks, read live. A VLAN is matched by its ID and a prefix by its
+  network. Every owned row names its controller in its description
+  (`homelab-helper: unifi/<name>`), and a sync only sees its own controller's
+  rows, so two sites that both use VLAN 10 do not collide. Leave that
+  description as it is. A controller that cannot be reached, or reports no
+  networks, deletes nothing.
 
 The [NetBox modelling walkthrough](netbox-modeling-walkthrough.md) is the
 longer account of how a homelab maps onto NetBox's objects, and where each

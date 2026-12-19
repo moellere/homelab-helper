@@ -13,6 +13,7 @@ import httpx
 import pytest
 from typer.testing import CliRunner
 
+from homelab_helper.adapters import factories
 from homelab_helper.adapters.netbox import NetBoxAdapter, NetBoxConfig
 from homelab_helper.adapters.netbox_owned import (
     OWNER_TAG_SLUG,
@@ -21,7 +22,11 @@ from homelab_helper.adapters.netbox_owned import (
     desired_addresses,
     desired_interfaces,
     interface_type,
+    network_scope,
+    parse_version,
     sync_device_network,
+    sync_device_services,
+    sync_networks,
 )
 from homelab_helper.cli import netbox as cli_netbox
 from homelab_helper.cli.main import app
@@ -33,8 +38,16 @@ from homelab_helper.db.enums import (
     PowerPolicy,
     PowerState,
     PrivilegeLevel,
+    ResolutionScope,
 )
-from homelab_helper.db.models import DiscoveryRun, Host, Observation, Probe
+from homelab_helper.db.models import (
+    DiscoveryRun,
+    Host,
+    Observation,
+    Probe,
+    Service,
+    ServiceEndpoint,
+)
 from homelab_helper.db.session import make_engine, make_sessionmaker, session_scope
 
 if TYPE_CHECKING:
@@ -50,13 +63,20 @@ _COLLECTIONS = {
     "/api/dcim/interfaces/": "interfaces",
     "/api/ipam/ip-addresses/": "addresses",
     "/api/dcim/devices/": "devices",
+    "/api/ipam/vlans/": "vlans",
+    "/api/ipam/prefixes/": "prefixes",
+    "/api/ipam/services/": "services",
 }
 
 
 class FakeNetBox:
     """Enough of the NetBox REST surface for interfaces, addresses and tags."""
 
-    def __init__(self, *, tag: bool = True) -> None:
+    def __init__(self, *, tag: bool = True, version: str = "4.3.2") -> None:
+        self.version = version
+        self.vlans: list[dict[str, Any]] = []
+        self.prefixes: list[dict[str, Any]] = []
+        self.services: list[dict[str, Any]] = []
         self.tags: list[dict[str, Any]] = [dict(TAG)] if tag else []
         self.devices: list[dict[str, Any]] = [dict(DEVICE)]
         self.interfaces: list[dict[str, Any]] = []
@@ -93,6 +113,13 @@ class FakeNetBox:
         )
         return self._next_id
 
+    def add(self, collection: str, *, owned: bool, **fields: Any) -> int:
+        self._next_id += 1
+        getattr(self, collection).append(
+            {"id": self._next_id, "tags": [dict(TAG)] if owned else [], **fields}
+        )
+        return self._next_id
+
     def _device_of(self, addr: dict[str, Any]) -> int | None:
         for iface in self.interfaces:
             if iface["id"] == addr.get("assigned_object_id"):
@@ -111,6 +138,8 @@ class FakeNetBox:
             wanted = int(params["device_id"])
             if name == "interfaces":
                 rows = [r for r in rows if r["device"]["id"] == wanted]
+            elif name == "services":
+                rows = [r for r in rows if r.get("_device") == wanted]
             else:
                 rows = [r for r in rows if self._device_of(r) == wanted]
         return rows
@@ -118,6 +147,8 @@ class FakeNetBox:
     def handler(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
         body = json.loads(request.content) if request.content else None
+        if path == "/api/status/":
+            return httpx.Response(200, json={"netbox-version": self.version})
         for prefix, name in _COLLECTIONS.items():
             if not path.startswith(prefix):
                 continue
@@ -137,6 +168,9 @@ class FakeNetBox:
                     made["device"] = {"id": body["device"]}
                     made["type"] = {"value": body["type"], "label": body["type"]}
                     made.setdefault("cable", None)
+                if name == "services":
+                    made["_device"] = body.get("parent_object_id", body.get("device"))
+                    made["protocol"] = {"value": body["protocol"], "label": "TCP"}
                 rows.append(made)
                 return httpx.Response(201, json=made)
             target = next(r for r in rows if r["id"] == int(rest))
@@ -321,6 +355,129 @@ async def test_ensure_owner_tag_is_idempotent() -> None:
     assert [t["slug"] for t in nb.tags] == [OWNER_TAG_SLUG]
 
 
+# ------------------------------------------------------ VLANs and prefixes
+
+NETWORKS = [
+    {"name": "Default", "vlan_id": None, "subnet": "10.0.0.1/24", "purpose": "corporate"},
+    {"name": "IoT", "vlan_id": 20, "subnet": "10.0.20.1/24", "purpose": "corporate"},
+    {"name": "Guest", "vlan_id": 30, "subnet": None, "purpose": "vlan-only"},
+    {"name": "Internet", "vlan_id": None, "subnet": "203.0.113.2/30", "purpose": "wan"},
+    {"name": "Old", "vlan_id": 40, "subnet": "10.0.40.1/24", "enabled": False},
+]
+
+
+async def test_networks_become_vlans_and_prefixes_then_noop() -> None:
+    nb = FakeNetBox()
+    async with nb.adapter() as adapter:
+        first = await sync_networks(adapter, "unifi/default", NETWORKS)
+        assert first.vlans.created == ["20", "30"]
+        assert first.prefixes.created == ["10.0.0.0/24", "10.0.20.0/24"]
+        iot = next(v for v in nb.vlans if v["vid"] == 20)
+        assert next(p for p in nb.prefixes if p["prefix"] == "10.0.20.0/24")["vlan"] == iot["id"]
+        assert "vlan" not in next(p for p in nb.prefixes if p["prefix"] == "10.0.0.0/24")
+        assert iot["description"] == network_scope("unifi/default")
+
+        nb.writes.clear()
+        second = await sync_networks(adapter, "unifi/default", NETWORKS)
+        assert second.vlans.changed == second.prefixes.changed == 0
+        assert nb.writes == []
+
+
+async def test_network_sync_leaves_operator_and_other_source_rows() -> None:
+    nb = FakeNetBox()
+    nb.add("vlans", owned=False, vid=20, name="things", description="")
+    nb.add("vlans", owned=False, vid=99, name="lab", description="")
+    nb.add("prefixes", owned=False, prefix="10.0.0.0/24", description="mine")
+    other = network_scope("unifi/cabin")
+    nb.add("vlans", owned=True, vid=30, name="Cabin guest", description=other)
+    nb.add("prefixes", owned=True, prefix="10.9.0.0/24", description=other)
+    stale = network_scope("unifi/default")
+    nb.add("vlans", owned=True, vid=50, name="Gone", description=stale)
+    async with nb.adapter() as adapter:
+        result = await sync_networks(adapter, "unifi/default", NETWORKS)
+    assert [k for k, _ in result.vlans.conflicts] == ["20"]
+    assert [k for k, _ in result.prefixes.conflicts] == ["10.0.0.0/24"]
+    assert result.vlans.created == ["30"]  # the cabin's VLAN 30 is not this source's
+    assert result.vlans.deleted == ["50"]
+    assert result.prefixes.deleted == []
+    assert {(v["vid"], v["name"]) for v in nb.vlans} == {
+        (20, "things"),
+        (99, "lab"),
+        (30, "Cabin guest"),
+        (30, "Guest"),
+    }
+    assert not [w for w in nb.writes if w[0] == "PATCH"]
+
+
+async def test_empty_network_answer_deletes_nothing() -> None:
+    nb = FakeNetBox()
+    nb.add("vlans", owned=True, vid=20, name="IoT", description=network_scope("unifi/default"))
+    async with nb.adapter() as adapter:
+        result = await sync_networks(adapter, "unifi/default", [])
+    assert result.reaped is False
+    assert nb.writes == []
+    assert len(nb.vlans) == 1
+
+
+# --------------------------------------------------------------- services
+
+FINGERPRINTS = [
+    {"port": 22, "hint": "ssh", "service": "OpenSSH"},
+    {"port": 8006, "hint": "https", "service": None},
+]
+
+
+def test_parse_version() -> None:
+    assert parse_version("4.2.9") == (4, 2)
+    assert parse_version("4.3.0-beta1") == (4, 3)
+    assert parse_version(None) == (99, 0)
+
+
+@pytest.mark.parametrize(
+    ("version", "parent"),
+    [
+        ("4.3.2", {"parent_object_type": "dcim.device", "parent_object_id": 1}),
+        ("4.1.7", {"device": 1}),
+    ],
+)
+async def test_services_created_for_the_netbox_version(version: str, parent: dict) -> None:
+    nb = FakeNetBox(version=version)
+    async with nb.adapter() as adapter:
+        result = await sync_device_services(
+            adapter, DEVICE, FINGERPRINTS, hostnames=["pve.example.internal"]
+        )
+        assert result.created == ["22/tcp", "8006/tcp"]
+        body = nb.writes[0][2]
+        assert body is not None
+        assert body.items() >= parent.items()
+        assert body["name"] == "OpenSSH"
+        assert body["ports"] == [22]
+        assert body["description"] == "pve.example.internal"
+        assert nb.services[1]["name"] == "https"
+
+        nb.writes.clear()
+        again = await sync_device_services(
+            adapter, DEVICE, FINGERPRINTS, hostnames=["pve.example.internal"]
+        )
+        assert again.changed == 0
+        assert nb.writes == []
+
+
+async def test_services_respect_ownership() -> None:
+    nb = FakeNetBox()
+    tcp = {"value": "tcp"}
+    nb.add("services", owned=False, name="my ssh", ports=[22], protocol=tcp, _device=1)
+    nb.add("services", owned=False, name="ipmi", ports=[623], protocol=tcp, _device=1)
+    nb.add("services", owned=True, name="old", ports=[9090], protocol=tcp, _device=1)
+    nb.add("services", owned=True, name="stale name", ports=[8006], protocol=tcp, _device=1)
+    async with nb.adapter() as adapter:
+        result = await sync_device_services(adapter, DEVICE, FINGERPRINTS)
+    assert [k for k, _ in result.conflicts] == ["22/tcp"]
+    assert result.updated == ["8006/tcp"]
+    assert result.deleted == ["9090/tcp"]
+    assert {s["name"] for s in nb.services} == {"my ssh", "ipmi", "https"}
+
+
 # -------------------------------------------------------------------- CLI
 
 
@@ -367,6 +524,26 @@ async def seeded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         )
         s.add(run)
         await s.flush()
+        s.add(
+            Observation(
+                run_id=run.id,
+                key="network.host.services",
+                value=FINGERPRINTS,
+                target_id="10.0.6.20",
+            )
+        )
+        service = Service(name="pve")
+        s.add(service)
+        await s.flush()
+        s.add(
+            ServiceEndpoint(
+                service_id=service.id,
+                scope=ResolutionScope.INTERNAL,
+                hostname="pve.example.internal",
+                ip="10.0.6.20",
+                resolver="unifi",
+            )
+        )
         s.add(
             Observation(
                 run_id=run.id,
@@ -427,3 +604,48 @@ def test_cli_bootstrap_creates_the_tag(monkeypatch: pytest.MonkeyPatch) -> None:
     result = runner.invoke(app, ["netbox", "bootstrap"])
     assert result.exit_code == 0, result.stdout
     assert [t["slug"] for t in nb.tags] == [OWNER_TAG_SLUG]
+
+
+def test_cli_sync_services(seeded: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    nb = FakeNetBox()
+    monkeypatch.setattr(cli_netbox, "_load_adapter", nb.adapter)
+    dry = runner.invoke(app, ["netbox", "sync-services", "node0", "--dry-run"])
+    assert dry.exit_code == 0, dry.stdout
+    assert nb.writes == []
+    real = runner.invoke(app, ["netbox", "sync-services", "node0"])
+    assert real.exit_code == 0, real.stdout
+    assert {s["ports"][0] for s in nb.services} == {22, 8006}
+    assert nb.services[0]["description"] == "pve.example.internal"
+
+    unscanned = runner.invoke(app, ["netbox", "sync-services", "node1"])
+    assert unscanned.exit_code == 1
+    assert "discover network" in unscanned.stdout
+
+
+class _Controller:
+    def __init__(self, name: str, networks: list[dict[str, Any]] | None) -> None:
+        self.config = type("Cfg", (), {"name": name})()
+        self._networks = networks
+
+    async def list_networks(self) -> list[dict[str, Any]]:
+        if self._networks is None:
+            raise httpx.ConnectError("down")
+        return self._networks
+
+    async def aclose(self) -> None:
+        return None
+
+
+def test_cli_sync_vlans_per_controller(monkeypatch: pytest.MonkeyPatch) -> None:
+    nb = FakeNetBox()
+    nb.add("vlans", owned=True, vid=7, name="Kept", description=network_scope("unifi/cabin"))
+    monkeypatch.setattr(cli_netbox, "_load_adapter", nb.adapter)
+    monkeypatch.setattr(
+        factories,
+        "unifi_all",
+        lambda: [_Controller("default", NETWORKS), _Controller("cabin", None)],
+    )
+    result = runner.invoke(app, ["netbox", "sync-vlans"])
+    assert result.exit_code == 1, result.stdout  # one controller was unreachable
+    assert "unifi/cabin unreachable" in result.stdout
+    assert sorted(v["vid"] for v in nb.vlans) == [7, 20, 30]

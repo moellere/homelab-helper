@@ -18,7 +18,7 @@ already treated as promises, and 1.0 is the point where the rest join them.
 | [CLI verbs](#cli-verbs) | **held now** | A verb's name, position and required arguments stay. Options are added, not removed. A renamed verb keeps its old name as a warning alias for a release. Human-readable output is not a contract. |
 | [MCP tools](#mcp-tools) | **held now** | Tool names and argument names stay. Result objects only gain keys. Misses return `{"error": ...}`, never raise. |
 | [Status endpoint](status-endpoint.md) | **held now** | `GET /status` and `GET /healthz` stay, the object only gains keys, and the endpoint never grows a route that changes anything. |
-| [Web pages](web-ui.md) | not yet | `helper serve` stays, read-only unless `--approvals` is given; a page never does more than record an answer for the listener. Page paths, layout and wording may change in any release; script against `/status`, not the pages. |
+| [Web pages](web-ui.md) | not yet | `helper serve` stays, read-only unless `--approvals` or `--chat` is given; a page never does more than record an answer for the listener or return a model's text. Page paths, layout and wording may change in any release; script against `/status`, not the pages. |
 | [Probe plugin contract](#probe-plugin-contract) | **held now** | The entry-point group, the `Probe` attributes and the four transport types only gain fields. |
 | [Action manifests](#action-manifests) | **held now** | The envelope and every shipped action kind's target fields stay. New kinds are added; the executor rejects what it does not know. |
 | [Database](#database) | **held now** | `helper db init` upgrades any earlier release's database. Migrations are forward-only. The schema itself is not an API. |

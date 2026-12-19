@@ -28,7 +28,7 @@ from homelab_helper.engine.skill_inferer import (
     render_profile_for_prompt,
 )
 from homelab_helper.llm import LLMRouter, PrivacyPolicy, RouterRefusal, TaskClass, router_from_env
-from homelab_helper.llm.context import build_lab_context
+from homelab_helper.llm.context import CHAT_SYSTEM_TEMPLATE, build_lab_context
 from homelab_helper.llm.discovery import (
     DISCOVERY_SYSTEM_TEMPLATE,
     apply_proposal,
@@ -41,15 +41,7 @@ chat_app = typer.Typer(name="chat", help="Chat with the harness about your lab."
 
 console = Console()
 
-_SYSTEM_TEMPLATE = (
-    "You are homelab-helper's assistant. You answer questions about the "
-    "operator's homelab using the reconciled inventory below. It is the "
-    "source of truth — answer from it, say so when it cannot answer, and do "
-    "not invent hosts, services, or findings. The tool observes and proposes "
-    "but never changes anything (L1); phrase suggestions accordingly. "
-    "Reference findings by fingerprint when discussing problems.\n\n"
-    "=== LAB INVENTORY ===\n{context}\n=== END INVENTORY ==="
-)
+_SYSTEM_TEMPLATE = CHAT_SYSTEM_TEMPLATE
 
 _EXIT_WORDS = {"exit", "quit", "q"}
 

@@ -109,13 +109,16 @@ def serve_cmd(
         "--approvals",
         help="Let a signed-in person approve or deny a waiting action from the page.",
     ),
+    chat: bool = typer.Option(
+        False, "--chat", help="Add a page for asking about the lab (uses the configured LLM)."
+    ),
 ) -> None:
     """Serve the web pages, plus GET /status and /healthz (blocking)."""
     from homelab_helper.status_api import build_app  # noqa: PLC0415 - FastAPI only when serving
     from homelab_helper.web_auth import WebAuthConfigError  # noqa: PLC0415
 
     try:
-        web = build_app(ui=True, approvals=approvals)
+        web = build_app(ui=True, approvals=approvals, chat=chat)
     except WebAuthConfigError as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=2) from exc

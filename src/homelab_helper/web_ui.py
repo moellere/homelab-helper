@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import html
 import json
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -42,7 +43,7 @@ from homelab_helper.engine.trust import as_utc
 from homelab_helper.secrets import redact
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
+    from collections.abc import Awaitable, Callable, Iterable
 
     from fastapi import FastAPI
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -58,6 +59,17 @@ _NAV = (
     ("/hosts", "Hosts"),
     ("/diagram", "Diagram"),
 )
+_extra_nav: ContextVar[tuple[tuple[str, str], ...]] = ContextVar("extra_nav", default=())
+
+
+def with_nav(extra: tuple[tuple[str, str], ...]) -> Callable[[], Awaitable[None]]:
+    """A route dependency that adds links to the navigation of the page being built."""
+
+    async def _set() -> None:
+        _extra_nav.set(extra)
+
+    return _set
+
 
 # The look: a rack label. Slate ink on cool paper, and one structural device,
 # the rail down the left edge of a row, whose colour is the row's severity.
@@ -94,6 +106,18 @@ tr.rail>:first-child{border-left:.4rem solid var(--rail,var(--rule))}
 .low{--rail:var(--low)}.info{--rail:var(--info)}.succeeded{--rail:var(--ok)}
 .failed{--rail:var(--critical)}.refused{--rail:var(--medium)}
 .word{color:var(--rail);font-weight:600}
+.turn{border-top:1px solid var(--rule);padding:.9rem 0;max-width:46rem}
+.asked{font-weight:600;margin:0 0 .4rem}.said{white-space:pre-wrap;overflow-wrap:anywhere}
+.said.refused{color:var(--quiet)}
+.ask{display:grid;gap:.4rem;max-width:46rem;margin-top:1rem;justify-items:start}
+.ask label{font-weight:600}
+.ask textarea{font:inherit;width:100%;padding:.5rem;border:1px solid var(--rule);border-radius:.3rem;
+background:var(--panel);color:var(--ink)}
+.ask button,.reset button{font:inherit;font-weight:600;padding:.35rem .9rem;border-radius:.3rem;
+cursor:pointer;border:1px solid var(--ink);background:var(--ink);color:var(--panel)}
+.reset{margin-top:.75rem}.reset button.plain{background:transparent;color:var(--ink);font-weight:400}
+.ask textarea:focus-visible,.ask button:focus-visible,.reset button:focus-visible{outline:2px solid var(--link);
+outline-offset:2px}
 .answer{margin-top:.6rem}.answer form{display:flex;gap:.5rem;flex-wrap:wrap}
 .answer button{font:inherit;font-weight:600;padding:.35rem .9rem;border-radius:.3rem;cursor:pointer;
 border:1px solid var(--ink);background:var(--ink);color:var(--panel)}
@@ -169,7 +193,7 @@ def page(
 ) -> HTMLResponse:
     nav = "".join(
         f'<a href="{href}"{" aria-current=page" if href == current else ""}>{label}</a>'
-        for href, label in _NAV
+        for href, label in (*_NAV, *_extra_nav.get())
     )
     style = (
         f' style="--health:var(--{health})"' if health in {"ok", "attention", "critical"} else ""
@@ -558,13 +582,14 @@ def mount_ui(
     sessionmaker: async_sessionmaker[AsyncSession],
     guard: Callable[..., object],
     form_token: Callable[[Request], str] | None = None,
+    extra_nav: tuple[tuple[str, str], ...] = (),
 ) -> None:
     """Add the pages to ``app``. ``guard`` is the token check, applied to every page.
 
     ``form_token`` (only with ``--approvals``) makes the form token for the
     person a request comes from; with it the approvals page draws its forms.
     """
-    deps = [Depends(guard)]
+    deps = [Depends(guard), Depends(with_nav(extra_nav))]
 
     def _now() -> datetime:
         return datetime.now(UTC)

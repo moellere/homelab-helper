@@ -482,7 +482,7 @@ async def _diagram(session: AsyncSession) -> HTMLResponse:
 def mount_ui(
     app: FastAPI,
     sessionmaker: async_sessionmaker[AsyncSession],
-    guard: Callable[..., None],
+    guard: Callable[..., object],
 ) -> None:
     """Add the pages to ``app``. ``guard`` is the token check, applied to every page."""
     deps = [Depends(guard)]

@@ -133,8 +133,12 @@ class JwtVerifier:
             return None
         return claims
 
+    async def claims(self, token: str) -> dict[str, Any] | None:
+        """The verified claims, or ``None`` for any token we would not accept."""
+        return await asyncio.to_thread(self._claims, token)
+
     async def verify_token(self, token: str) -> AccessToken | None:
-        claims = await asyncio.to_thread(self._claims, token)
+        claims = await self.claims(token)
         if claims is None:
             return None
         return AccessToken(

@@ -19,7 +19,7 @@ Current agent surface, for reference — the MCP server over stdio:
 | Proxmox, K8s, OMV, UniFi, Cloudflare, Argo CD | read-only | `run_discovery(<source>)` | none |
 | Talos | read-only, `talosctl` | none (CLI only) | none |
 | SSH hosts | `KernelSSHAdapter` | `probe_host` (scoped) | none |
-| NetBox | read + custom-field/InventoryItem/VM sync | none (CLI only) | CLI `netbox sync-*` |
+| NetBox | read + custom-field/InventoryItem/VM sync, tagged interfaces and addresses | none (CLI only) | CLI `netbox sync-*` |
 | Phase 5 planners | n/a | none (CLI only) | none |
 | Home Assistant | none | none | none |
 

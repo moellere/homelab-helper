@@ -725,7 +725,7 @@ The NetBox projection stops at Devices' custom fields and discovered InventoryIt
 
 | # | Slice | Delivers |
 |---|---|---|
-| 15.1 | **Ownership marker** | A tag (or custom field) the harness sets on every object it creates, and a sync core that only ever updates or deletes objects carrying it. An unmarked object with the same name is a conflict to report, never a row to patch. |
+| 15.1 | **Ownership marker** | A tag (`homelab-helper`, created by `helper netbox bootstrap`) the harness sets on every object it creates, and a sync core that only ever updates or deletes objects carrying it. An unmarked object with the same name is a conflict to report, never a row to patch. |
 | 15.2 | **Interfaces and addresses** | Host NICs as Interfaces, their addresses as IPAddresses, primary IP proposed and never set over an operator's choice; `--dry-run` preview and apply. |
 | 15.3 | **VLANs, prefixes and services** | Discovered VLANs and prefixes, and `Service` / `ServiceEndpoint` projections, under the same marker. |
 

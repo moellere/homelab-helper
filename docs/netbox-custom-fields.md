@@ -11,6 +11,8 @@ helper netbox bootstrap --dry-run      # which fields would be created
 helper netbox bootstrap                # create the missing ones; idempotent
 helper netbox sync-host <hostname>     # push one Host's cf_* values and part placements
 helper netbox sync-cluster <cluster>   # sync a cluster's guests; write NetBox ids back
+helper netbox sync-network <hostname> --dry-run   # interfaces and addresses it would write
+helper netbox sync-network <hostname>             # write them, as harness-owned objects
 ```
 
 `sync-host` on a hostname with no Device is a clear "create the Device, then
@@ -46,6 +48,40 @@ A `sync-host` sends a `custom_fields` patch and inventory-item changes for
 discovered parts, and nothing else. If NetBox and the harness disagree about a
 fact NetBox owns, NetBox wins and the harness shows you the difference as a
 finding rather than overwriting it.
+
+## Objects the harness owns
+
+`bootstrap` also creates one tag, `homelab-helper`. Everything the harness
+creates beyond custom fields carries it, and the tag is the whole ownership
+rule:
+
+| In NetBox | What a sync does |
+|---|---|
+| absent | creates it, tagged |
+| tagged, differs from what was observed | patches the fields it compares |
+| tagged, no longer observed | deletes it |
+| **not tagged** | reports a conflict and writes nothing |
+
+To take an object over, remove the tag: the harness then reports it and
+leaves it alone. To hand one back, add the tag.
+
+`sync-network` is the first command under that rule. It reads the host's last
+`host.network` observation (`helper discover host <hostname>`) and mirrors:
+
+- **Interfaces**: Ethernet-type links, bridges and bonds included, since they
+  carry the host's addresses. Container and firewall plumbing (`veth*`,
+  `tap*`, `docker*`, `fwbr*` and the like) is left out. The type comes from
+  the name and the link speed, and the MTU is kept current. MAC addresses are
+  not written.
+- **Addresses**: every global address, assigned to its interface. Loopback and
+  link-local addresses are left out. An address NetBox already holds on
+  another object is reported, not moved.
+
+An owned interface that has left the host is kept, and reported, when a cable
+is attached to it or it carries an address you entered. The Device's primary
+IP is yours: when it is unset the command names the candidate and stops there.
+`--dry-run` prints the same lines and sends no write; the exit code is 3 when
+anything was reported as a conflict.
 
 The [NetBox modelling walkthrough](netbox-modeling-walkthrough.md) is the
 longer account of how a homelab maps onto NetBox's objects, and where each

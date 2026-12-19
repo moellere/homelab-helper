@@ -36,16 +36,48 @@ instead.
 
 ## Who can open them
 
-Bind to `127.0.0.1` (the default) and only that machine can. To serve a LAN,
-set `HOMELAB_HELPER_STATUS_TOKEN` (a literal or a `file:`/`keyring:`/`env:`
-reference): the browser then asks for a user name and password. The password
-is the token; the user name is ignored. The same token still works as
-`Authorization: Bearer` for `/status`.
+Bind to `127.0.0.1` (the default) and only that machine can. To serve more
+than that, pick one of two ways in.
 
-The token travels with every request, so put TLS in front of it (a reverse
-proxy) on any network you do not trust. The pages show finding titles, host
-names and addresses, and the targets of actions; values the harness knows to be
-secrets are replaced with `***`.
+**Sign in with your identity provider (recommended).** The pages send a
+browser with no session to your OIDC provider (Authentik, Keycloak, …) and let
+it back in only as a member of a group you name. The helper stores no
+password.
+
+1. At the provider, create an OAuth2/OIDC application (authorization code with
+   PKCE) that puts the user's groups in the ID token, and allow the redirect
+   URI `<PUBLIC_URL>/oidc/callback`.
+2. In the helper's `.env`:
+
+   ```bash
+   HOMELAB_HELPER_WEB_OIDC_ISSUER=https://id.example.com/application/o/homelab-pages/
+   HOMELAB_HELPER_WEB_OIDC_CLIENT_ID=the-client-id
+   HOMELAB_HELPER_WEB_OIDC_PUBLIC_URL=https://helper-pages.example.com
+   HOMELAB_HELPER_WEB_OIDC_GROUPS=lab-operators
+   ```
+
+   `HOMELAB_HELPER_WEB_OIDC_CLIENT_SECRET` only if the provider issued one
+   (a literal or a `file:`/`keyring:`/`env:` reference).
+   `HOMELAB_HELPER_WEB_OIDC_GROUPS_CLAIM` defaults to `groups`.
+   `HOMELAB_HELPER_WEB_OIDC_SESSION_SECRET` (32 characters or more) signs the
+   session cookie; leave it unset and a random key is made at start, so a
+   restart signs everyone out.
+
+A session lasts eight hours. `/signout` ends it in this browser. An account
+outside the allowed groups is told so and gets no session.
+
+**A shared token.** With `HOMELAB_HELPER_STATUS_TOKEN` set and no sign-in
+configured, the browser asks for a user name and password: the password is the
+token and the user name is ignored. It says "someone who knows the token", not
+who.
+
+`/status` always uses the token (`Authorization: Bearer`), signed in or not: a
+dashboard tile cannot sign in. Once sign-in is configured the token no longer
+opens the pages.
+
+Put TLS in front of either on any network you do not trust. The pages show
+finding titles, host names and addresses, and the targets of actions; values
+the harness knows to be secrets are replaced with `***`.
 
 ## What the pages cannot do
 

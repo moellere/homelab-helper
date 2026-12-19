@@ -31,6 +31,8 @@ from homelab_helper.secrets import secret_from_env
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
+    from homelab_helper.web_auth import BrowserLogin
+
 TOKEN_VAR = "HOMELAB_HELPER_STATUS_TOKEN"
 
 
@@ -46,10 +48,18 @@ def _presented(request: Request) -> str | None:
     return request.headers.get("x-api-token")
 
 
-def build_app(*, token: str | None = None, url: str | None = None, ui: bool = False) -> FastAPI:
+def build_app(
+    *,
+    token: str | None = None,
+    url: str | None = None,
+    ui: bool = False,
+    login: BrowserLogin | None = None,
+) -> FastAPI:
     """The ASGI app. ``token`` and ``url`` default to the environment at call time.
 
     ``ui`` adds the read-only pages; without it the app is the two JSON routes.
+    ``login`` (or ``HOMELAB_HELPER_WEB_OIDC_*`` in the environment) puts the
+    pages behind a browser sign-in instead of the token; ``/status`` keeps it.
     """
     required = token if token is not None else secret_from_env(TOKEN_VAR)
     db_url = url or database_url()
@@ -92,9 +102,20 @@ def build_app(*, token: str | None = None, url: str | None = None, ui: bool = Fa
             return await snapshot(session)
 
     if ui:
-        from homelab_helper.web_ui import mount_ui  # noqa: PLC0415 - only when serving pages
+        from homelab_helper.web_auth import (  # noqa: PLC0415 - only when serving pages
+            BrowserLogin,
+            WebOidcConfig,
+            mount_signin,
+        )
+        from homelab_helper.web_ui import mount_ui  # noqa: PLC0415
 
-        mount_ui(app, sessionmaker, guard)
+        cfg = None if login is not None else WebOidcConfig.from_env()
+        signin = login or (BrowserLogin(cfg) if cfg is not None else None)
+        if signin is not None:
+            mount_signin(app, signin)
+            mount_ui(app, sessionmaker, signin.require)
+        else:
+            mount_ui(app, sessionmaker, guard)
 
     return app
 

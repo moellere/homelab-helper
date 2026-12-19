@@ -1521,7 +1521,13 @@ See `roadmap.md` Phase 15. Build complete; no NetBox in the operator's lab, so n
 
 ## Phase 16 — Web UI
 
-See `roadmap.md` Phase 16 (was 9.7b). Not started.
+See `roadmap.md` Phase 16 (was 9.7b). 16.1 built.
+
+- [x] **16.1 Read-only pages** (`helper serve`, `web_ui.py`): overview, findings (with detail), waiting on you, actions taken, maintenance runs, hosts (with detail) and the diagram, mounted on the status endpoint's app next to `/status` and `/healthz`. Server-rendered HTML, one stylesheet, no build step and no new dependency. Every value is escaped and passed through `redact()`. Behind `HOMELAB_HELPER_STATUS_TOKEN` when set (HTTP Basic, token as the password). `helper status serve` is unchanged
+  - [x] AC1: pages render with every socket connect refused (`test_pages_open_no_connection`). AC2: every route is a `GET` and none names trust, grant, window or override (`test_ui_app_has_only_get_routes`); the module never imports the executor, the approval channel or an LLM
+  - [ ] Source freshness per source, and a page for assertions
+- [ ] **16.2 Approvals and runs** — approving from the page. Needs a decision first: an approval over HTTP is a second approval channel, and the token above is not an identity
+- [ ] **16.3 Chat**
 
 ## Not tracked here
 

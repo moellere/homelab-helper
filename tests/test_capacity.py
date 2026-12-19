@@ -379,7 +379,22 @@ async def test_mounted_filesystems_from_host_storage_devices(sessionmaker) -> No
                     "mountpoint": "/srv/data",
                 },
             ],
-        }
+        },
+        # Read-only images are always full; they are not capacity.
+        {
+            "name": "loop0",
+            "fstype": "squashfs",
+            "fssize_bytes": G,
+            "fsused_bytes": G,
+            "mountpoint": "/snap/core24/1",
+        },
+        {
+            "name": "sr0",
+            "fstype": "iso9660",
+            "fssize_bytes": G,
+            "fsused_bytes": G,
+            "mountpoint": "/media/cdrom",
+        },
     ]
     extracted = mounted_filesystems_from_devices(devices)
     assert [(r["mountpoint"], r["size_bytes"], r["used_bytes"]) for r in extracted] == [

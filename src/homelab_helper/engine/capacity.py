@@ -63,6 +63,7 @@ from homelab_helper.engine.storage import (
     project_headroom,
 )
 from homelab_helper.engine.usage import DAY, Bucket, UsageWrite, record_usage
+from homelab_helper.probes.host.storage import is_image_mount
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -385,7 +386,8 @@ async def evaluate(
         issues += node_issues(hostname, target[1], samples, now=moment, memory_ceiling=ceiling)
         filesystem(f"{hostname}:/", target, samples)
     for key, samples in (await _daily(session, "filesystem", since)).items():
-        if len(samples) >= MIN_HEADROOM_SAMPLES:
+        # Samples recorded before image mounts were skipped at the probe are still in the window.
+        if len(samples) >= MIN_HEADROOM_SAMPLES and not is_image_mount(key.partition(":")[2]):
             filesystem(key, ("filesystem", key), samples)
     return issues, judged
 

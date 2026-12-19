@@ -47,7 +47,13 @@ from homelab_helper.engine.approval import (
 )
 from homelab_helper.engine.digest import build_digest, record_digest, render_notification
 from homelab_helper.engine.discoverers import DISCOVERERS, run_discovery
-from homelab_helper.engine.listener import Adapters, ask_pending, listener_lock
+from homelab_helper.engine.listener import (
+    Adapters,
+    ListenerResult,
+    ask_pending,
+    listener_lock,
+    settle_web_answers,
+)
 from homelab_helper.engine.maintenance import draft_run_for_finding, withdraw_resolved_runs
 from homelab_helper.engine.notify import notifier_from_env, send_digest
 from homelab_helper.engine.playbooks import run_playbooks
@@ -173,31 +179,45 @@ async def run_playbook_pass(*, maintenance_runs: bool = True) -> dict[str, Any]:
 
 
 async def run_listen_pass() -> dict[str, Any]:
+    """Settle the answers given on the web pages, then ask about what is left."""
+    channel_error: str | None = None
     try:
         channel = approval_channel_from_env()
     except ApprovalConfigError as exc:
-        return {"error": str(exc)}
+        channel, channel_error = None, str(exc)
     engine = make_engine(database_url())
     try:
         async with listener_lock(engine) as held:
             if not held:
                 return {"skipped": "another listener pass is still running"}
+            notifier = notifier_from_env()
             async with session_scope(make_sessionmaker(engine)) as session:
-                r = await ask_pending(
-                    session,
-                    channel=channel,
-                    adapters_for=_adapters_for,
-                    notifier=notifier_from_env(),
+                web = await settle_web_answers(
+                    session, adapters_for=_adapters_for, notifier=notifier
                 )
-            return {
+                r = (
+                    await ask_pending(
+                        session, channel=channel, adapters_for=_adapters_for, notifier=notifier
+                    )
+                    if channel is not None
+                    else ListenerResult()
+                )
+            out: dict[str, Any] = {
                 "asked": r.asked,
-                "executed": r.executed,
-                "declined": r.declined,
-                "refused_by_policy": r.refused,
+                "executed": web.executed + r.executed,
+                "declined": web.declined + r.declined,
+                "refused_by_policy": web.refused + r.refused,
                 "already_asked": r.already_asked,
-                "unconfigured": r.unconfigured,
-                "errors": r.errors,
+                "unconfigured": web.unconfigured + r.unconfigured,
+                "errors": web.errors + r.errors,
             }
+            if web.asked:
+                out["web_answers"] = web.asked
+            if channel_error and not web.asked:
+                return {"error": channel_error}
+            if channel_error:
+                out["errors"] = [*out["errors"], channel_error]
+            return out
     finally:
         await engine.dispose()
 

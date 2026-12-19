@@ -35,7 +35,7 @@ import httpx
 from fastapi import HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
-from homelab_helper.mcp_server.http import JwtVerifier, OAuthConfig
+from homelab_helper.oidc import TokenChecker
 from homelab_helper.secrets import secret_from_env
 
 if TYPE_CHECKING:
@@ -65,6 +65,14 @@ class WebOidcConfig:
     client_secret: str | None = None
     groups_claim: str = "groups"
     session_secret: str | None = None
+
+    @property
+    def audience(self) -> str:
+        return self.client_id
+
+    @property
+    def jwks_url(self) -> str | None:
+        return None
 
     @property
     def redirect_uri(self) -> str:
@@ -167,16 +175,7 @@ class BrowserLogin:
         self.cfg = cfg
         self._http = http
         self._signer = Signer((cfg.session_secret or secrets.token_urlsafe(48)).encode())
-        self._verifier = JwtVerifier(
-            OAuthConfig(
-                issuer=cfg.issuer,
-                audience=cfg.client_id,
-                resource=cfg.public_url,
-                groups=cfg.groups,
-                groups_claim=cfg.groups_claim,
-            ),
-            key_for=key_for,
-        )
+        self._verifier = TokenChecker(cfg, key_for=key_for)
         self._endpoints: dict[str, str] | None = None
 
     async def _request(self, method: str, url: str, **kw: Any) -> httpx.Response:
@@ -207,6 +206,14 @@ class BrowserLogin:
         if found is None:
             raise HTTPException(status_code=303, headers={"Location": "/signin"})
         return found
+
+    def form_token(self, who: Session) -> str:
+        """A token for the forms on a page shown to ``who``; a post must carry it back."""
+        return self._signer.seal("form", {"sub": who.subject}, SESSION_S)
+
+    def form_token_ok(self, who: Session, value: str | None) -> bool:
+        data = self._signer.open("form", value)
+        return data is not None and hmac.compare_digest(str(data.get("sub")), who.subject)
 
     def _cookie(self, response: Response, name: str, value: str, max_age: int) -> None:
         response.set_cookie(

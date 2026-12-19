@@ -33,6 +33,7 @@ override. The listener is a trigger, like the MCP tool, not an authority.
 from __future__ import annotations
 
 import asyncio
+import os
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -41,8 +42,9 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import select
 
 from homelab_helper.db.enums import AutonomyLevel, ProposalOutcome
-from homelab_helper.db.models import ProposalLog, TrustHistory
+from homelab_helper.db.models import ProposalLog, TrustHistory, WebAnswer
 from homelab_helper.db.session import advisory_lock
+from homelab_helper.engine.approval import ApprovalResult
 from homelab_helper.engine.executor import (
     ActionManifest,
     ExecutionRefused,
@@ -51,14 +53,14 @@ from homelab_helper.engine.executor import (
     parse_manifest,
     record_approval,
 )
-from homelab_helper.engine.trust import Decision, decide, load_trust_context
+from homelab_helper.engine.trust import Decision, as_utc, decide, load_trust_context
 
 if TYPE_CHECKING:
     from contextlib import AbstractAsyncContextManager
 
     from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
-    from homelab_helper.engine.approval import ApprovalChannel, ApprovalResult
+    from homelab_helper.engine.approval import ApprovalChannel
     from homelab_helper.engine.notify import Notifier
 
 DEFAULT_SOURCES: tuple[str, ...] = ("playbook:", "agent:")
@@ -267,6 +269,134 @@ async def _settle(
     result.executed.append(f"{pid[:8]} {manifest.cell_key} -> {outcome.outcome}{note}")
 
 
+WEB_CHANNEL = "web"
+WEB_APPROVERS_VAR = "HOMELAB_HELPER_WEB_APPROVERS"
+WEB_ANSWER_TTL = REASK_AFTER
+"""An approval the listener could not pick up within this long is not acted on."""
+
+
+def _web_approvers() -> frozenset[str]:
+    """Names allowed to approve on the web; empty means anyone who could sign in."""
+    raw = os.environ.get(WEB_APPROVERS_VAR, "")
+    return frozenset(n.strip() for n in raw.split(",") if n.strip())
+
+
+async def settle_web_answers(
+    session: AsyncSession,
+    *,
+    adapters_for: AdaptersFor,
+    actor: str = "listener",
+    notifier: Notifier | None = None,
+) -> ListenerResult:
+    """Act on the answers people gave on the web pages (``WebAnswer`` rows).
+
+    The same rules as a tap on the phone: one answer for one proposal, the
+    policy decided pessimistically first so a PROPOSE or BLOCK cell runs
+    nothing whoever approved, the answer recorded on the audit spine as an
+    ``approval`` event (channel ``web``, the signed-in person as responder),
+    and an approved, still-pending proposal run through the executor with no
+    override. A name outside ``HOMELAB_HELPER_WEB_APPROVERS``, when that is
+    set, cannot approve.
+    """
+    result = ListenerResult()
+    allowed = _web_approvers()
+    waiting = (
+        (
+            await session.execute(
+                select(WebAnswer)
+                .where(WebAnswer.settled_at.is_(None))
+                .order_by(WebAnswer.answered_at)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for row in waiting:
+        proposal = await session.get(ProposalLog, row.proposal_id)
+        before = set(_lines(result))
+        try:
+            await _settle_web_answer(
+                session, row, proposal, allowed, result, adapters_for, actor, notifier
+            )
+        except ManifestError as exc:
+            result.errors.append(f"{str(row.proposal_id)[:8]}: {exc}")
+        new = [line for line in _lines(result) if line not in before]
+        row.settled_at = datetime.now(UTC)
+        row.outcome = (new[-1] if new else "no action")[:255]
+        await session.commit()
+    return result
+
+
+def _lines(result: ListenerResult) -> list[str]:
+    return [*result.declined, *result.refused, *result.errors, *result.executed]
+
+
+async def _settle_web_answer(
+    session: AsyncSession,
+    row: WebAnswer,
+    proposal: ProposalLog | None,
+    allowed: frozenset[str],
+    result: ListenerResult,
+    adapters_for: AdaptersFor,
+    actor: str,
+    notifier: Notifier | None,
+) -> None:
+    pid = str(row.proposal_id)
+    if proposal is None or proposal.outcome is not ProposalOutcome.PENDING:
+        state = "gone" if proposal is None else proposal.outcome.value
+        result.declined.append(f"{pid[:8]}: proposal is {state} — web answer not used")
+        return
+    manifest = parse_manifest(proposal)
+    detail: dict[str, Any] = {"subject": row.subject, "answered_at": row.answered_at.isoformat()}
+    permitted = True
+    if row.approved and allowed and row.responder not in allowed:
+        permitted = False
+        detail["reason"] = f"{row.responder} is not in {WEB_APPROVERS_VAR}"
+    elif row.approved and datetime.now(UTC) - as_utc(row.answered_at) > WEB_ANSWER_TTL:
+        permitted = False
+        detail["reason"] = "the approval is too old to act on; answer again"
+    answer = ApprovalResult(
+        approved=row.approved and permitted,
+        channel=WEB_CHANNEL,
+        responder=row.responder,
+        detail=detail,
+    )
+    result.asked.append(pid[:8])
+    if answer.approved:
+        decision = await _pessimistic(session, proposal, manifest)
+        if decision.level in (AutonomyLevel.PROPOSE, AutonomyLevel.BLOCK):
+            await record_approval(
+                session, answer, manifest=manifest, proposal=proposal, actor=actor
+            )
+            result.refused.append(f"{pid[:8]} {manifest.cell_key} ({decision.level.value})")
+            return
+        resolved = await adapters_for(manifest)
+        if isinstance(resolved, str):
+            result.unconfigured.append(f"{pid[:8]}: {resolved}")
+            result.errors.append(f"{pid[:8]}: {resolved} — not executed")
+            return
+        try:
+            await _settle(
+                session,
+                proposal,
+                manifest,
+                resolved,
+                answer,
+                result,
+                actor=actor,
+                notifier=notifier,
+            )
+        finally:
+            proxmox, _k8s, argocd, unifi, _ssh, _talos = resolved
+            for a in (proxmox, argocd, unifi):
+                close = getattr(a, "aclose", None)
+                if close is not None:
+                    await close()
+        return
+    await record_approval(session, answer, manifest=manifest, proposal=proposal, actor=actor)
+    result.declined.append(f"{pid[:8]}: {answer.summary} — not executed")
+
+
 def listener_lock(engine: AsyncEngine) -> AbstractAsyncContextManager[bool]:
     """The listener's advisory lock for one pass; yields ``False`` if another pass has it."""
     return advisory_lock(engine, LISTENER_LOCK_KEY)
@@ -286,8 +416,11 @@ __all__ = [
     "LISTENER_LOCK_KEY",
     "MAX_ASKS",
     "REASK_AFTER",
+    "WEB_APPROVERS_VAR",
+    "WEB_CHANNEL",
     "AdaptersFor",
     "ListenerResult",
     "ask_pending",
     "listener_lock",
+    "settle_web_answers",
 ]

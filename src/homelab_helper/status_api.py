@@ -54,12 +54,15 @@ def build_app(
     url: str | None = None,
     ui: bool = False,
     login: BrowserLogin | None = None,
+    approvals: bool = False,
 ) -> FastAPI:
     """The ASGI app. ``token`` and ``url`` default to the environment at call time.
 
     ``ui`` adds the read-only pages; without it the app is the two JSON routes.
     ``login`` (or ``HOMELAB_HELPER_WEB_OIDC_*`` in the environment) puts the
     pages behind a browser sign-in instead of the token; ``/status`` keeps it.
+    ``approvals`` adds Approve and Deny to the pages, and needs that sign-in:
+    an answer is recorded under a person's name, never a shared token's.
     """
     required = token if token is not None else secret_from_env(TOKEN_VAR)
     db_url = url or database_url()
@@ -104,6 +107,7 @@ def build_app(
     if ui:
         from homelab_helper.web_auth import (  # noqa: PLC0415 - only when serving pages
             BrowserLogin,
+            WebAuthConfigError,
             WebOidcConfig,
             mount_signin,
         )
@@ -111,20 +115,35 @@ def build_app(
 
         cfg = None if login is not None else WebOidcConfig.from_env()
         signin = login or (BrowserLogin(cfg) if cfg is not None else None)
+        if approvals and signin is None:
+            raise WebAuthConfigError(
+                "approving from the pages needs browser sign-in: set HOMELAB_HELPER_WEB_OIDC_*"
+            )
         if signin is not None:
             mount_signin(app, signin)
-            mount_ui(app, sessionmaker, signin.require)
+            if approvals:
+                from homelab_helper.web_approve import mount_approvals  # noqa: PLC0415
+
+                mount_ui(
+                    app,
+                    sessionmaker,
+                    signin.require,
+                    lambda request: signin.form_token(signin.require(request)),
+                )
+                mount_approvals(app, sessionmaker, signin)
+            else:
+                mount_ui(app, sessionmaker, signin.require)
         else:
             mount_ui(app, sessionmaker, guard)
 
     return app
 
 
-def serve(host: str, port: int, *, ui: bool = False) -> None:
+def serve(host: str, port: int, *, ui: bool = False, approvals: bool = False) -> None:
     """Run the endpoint under uvicorn (blocking)."""
     import uvicorn  # noqa: PLC0415 - the server stack only loads when serving
 
-    uvicorn.run(build_app(ui=ui), host=host, port=port, log_level="info")
+    uvicorn.run(build_app(ui=ui, approvals=approvals), host=host, port=port, log_level="info")
 
 
 __all__ = ["TOKEN_VAR", "build_app", "serve"]

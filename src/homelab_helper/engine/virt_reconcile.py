@@ -25,6 +25,7 @@ from sqlalchemy import select
 
 from homelab_helper.db.enums import DiscoverySource
 from homelab_helper.db.models import Cluster, Host, VirtualMachine
+from homelab_helper.engine.guest_state import note_guest_config
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -88,7 +89,7 @@ PROXMOX_CONCURRENCY = 8
 
 
 async def annotate_guest_storage(adapter: ProxmoxAdapter, vms: list[dict[str, Any]]) -> None:
-    """Add ``storages`` and ``shared_storage`` to each discovered guest in place.
+    """Add ``storages``, ``shared_storage``, ``onboot`` and ``lock`` to each guest in place.
 
     ``shared_storage`` is True when every storage a guest's volumes live on is
     cluster-shared (Ceph, NFS, ...), False when any is node-local, None when
@@ -111,6 +112,7 @@ async def annotate_guest_storage(adapter: ProxmoxAdapter, vms: list[dict[str, An
                 config = await adapter.vm_config(str(node), int(vmid), str(kind))
         except Exception:
             return
+        note_guest_config(vm, config)
         storages = disk_storages(config)
         vm["storages"] = storages
         vm["shared_storage"] = all(shared.get(s, False) for s in storages) if storages else None

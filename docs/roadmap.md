@@ -680,14 +680,107 @@ The framework continuously verifies assertions and host probes on a power-aware 
 
 ---
 
-## Post-roadmap (Phase 14+)
+## Phase 14 — Close the Loops
+
+Phases 12 and 13 left pieces built on one side only: findings with a builder and no caller, a playbook with nothing to act on, a rightsizing input nothing produced. Phase 14 adds no new plane. It connects each of those halves, so everything the roadmap has already promised is reachable from a command the daemon runs.
+
+### Goals
+
+- Open the findings whose builders already exist: expiring TLS certificates from a network scan, appliance releases past their support date, and guests that should be running and are not.
+- Give VM rightsizing the in-guest memory reading it has been waiting for, read from the QEMU guest agent.
+- Let a playbook draft a whole rolling maintenance run, and add a Kubernetes-only upgrade command.
+- Bring the MCP surface level with the CLI for restore drills, and clear stale tracking.
+
+### Slices, in delivery order
+
+| # | Slice | Delivers |
+|---|---|---|
+| 14.1 | **Findings that had no caller** | `helper discover network` opens `tls-cert-expiring` from the certificates it fingerprints, resolving only for the hosts and ports that scan looked at. `discover versions` reads the openmediavault release (and RouterOS, when the support table has dates for it) into `appliance-eol`. `discover proxmox` opens `guest-stopped` for a guest whose Proxmox config says start-at-boot and which is stopped, and `guest-restart-pending` for a running VM with a pending CPU or memory change, so the `guest-start` playbook has findings to draft from. |
+| 14.2 | **Guest-agent memory for VMs** | A read of the QEMU guest agent's in-guest memory during `discover usage`, recorded as `guest_agent_memory` on the VM's usage sample, so `plan rightsize` can propose `mem-grow` for a VM whose guest is starved rather than only for LXCs. |
+| 14.3 | **Playbook-drafted maintenance runs** | The `pve-updates` and `talos-eol` playbooks draft the `MaintenanceRun` itself, for the operator to approve once, instead of naming the command to type; a maintenance command for a Kubernetes-only upgrade. |
+| 14.4 | **Parity and hygiene** | Restore-drill recording through MCP; issue #77 closed; stale backlog boxes reconciled with the code; print-warden source validated live. |
+
+### Acceptance criteria
+
+1. **A certificate inside its warning window opens a finding from a subnet scan and a scan of one host resolves nothing on another**; an appliance past its support date opens `appliance-eol`; a start-at-boot guest observed stopped opens `guest-stopped` and the `guest-start` playbook drafts its start.
+2. **A VM whose guest agent reports memory pressure receives a `mem-grow` recommendation**, and a VM without an agent is never judged on the hypervisor's view of its memory.
+3. **A `pve-updates` finding yields a drafted maintenance run that executes through the same per-step gates as a hand-planned one.**
+4. **`record_restore_drill` is callable through MCP and clears the same findings as the CLI.**
+
+### Effort
+
+**3–5 weeks.** Every slice wires existing engine code to an existing caller.
+
+### Stop-here value
+
+Nothing in the tree is built and unreachable: every finding has a pass that opens it, and every playbook has findings to act on.
+
+---
+
+## Phase 15 — NetBox Deep Sync
+
+The NetBox projection stops at Devices' custom fields and discovered InventoryItems. A first attempt at interfaces, addresses, VLANs and services was removed before release: it matched rows by name and patched them, so it would have overwritten objects the operator entered by hand. Phase 15 brings it back behind an ownership marker, under the same rule as invariant 4: the operator owns what the operator created.
+
+### Slices, in delivery order
+
+| # | Slice | Delivers |
+|---|---|---|
+| 15.1 | **Ownership marker** | A tag (or custom field) the harness sets on every object it creates, and a sync core that only ever updates or deletes objects carrying it. An unmarked object with the same name is a conflict to report, never a row to patch. |
+| 15.2 | **Interfaces and addresses** | Host NICs as Interfaces, their addresses as IPAddresses, primary IP proposed and never set over an operator's choice; `--dry-run` preview and apply. |
+| 15.3 | **VLANs, prefixes and services** | Discovered VLANs and prefixes, and `Service` / `ServiceEndpoint` projections, under the same marker. |
+
+### Acceptance criteria
+
+1. **A sync never modifies or deletes an object without the harness's marker**, proven against a NetBox seeded with same-named operator objects.
+2. **A second sync of an unchanged lab is a no-op**, and an object removed at the source is removed in NetBox only when it carries the marker.
+3. **Every write is previewable**: `--dry-run` prints the exact creates, updates and deletes.
+
+### Effort
+
+**3–5 weeks.**
+
+### Stop-here value
+
+NetBox carries the network and service layer the harness discovers, without the operator's own records ever being at risk.
+
+---
+
+## Phase 16 — Web UI
+
+The deferred 4.5 / 9.7b. A read-first page over what already exists: the status endpoint, findings, pending approvals, receipts, maintenance runs and the diagram. It is a surface, never an authority: anything it triggers goes through `execute_proposal` and the approval channel exactly as the MCP tool does, and it has no control that grants, elevates or overrides.
+
+### Slices, in delivery order
+
+| # | Slice | Delivers |
+|---|---|---|
+| 16.1 | **Read-only pages** | Findings, hosts, the diagram, receipts and source freshness, served by `helper serve` from the existing status endpoint's process. |
+| 16.2 | **Approvals and runs** | Pending proposals with the same approve path as the phone tap; maintenance-run progress. |
+| 16.3 | **Chat** | The existing chat context behind a page, citation-bound as in the CLI. |
+
+### Acceptance criteria
+
+1. **Every page renders from persisted rows with no adapter call**, so the UI works with every source down.
+2. **No route can change a trust cell, open a window or carry an override**, held by the same mechanical tests as the MCP surface.
+3. **An approval given in the UI lands on `TrustHistory` as an `approval` event**, indistinguishable from the phone tap's.
+
+### Effort
+
+**4–8 weeks.**
+
+### Stop-here value
+
+The lab's state and the harness's pending decisions are visible in a browser, without a terminal.
+
+---
+
+## Post-roadmap (Phase 17+)
 
 These are real future phases, deliberately not committed in this roadmap:
 
 - **Multi-tenant + hosted service**. The Nabu-Casa-style subscription tier — managed LLM access, off-site backup, remote access, mobile push, community template marketplace.
 - **Heterogeneous architecture support beyond Linux**. FreeBSD probes (TrueNAS Core, pfSense/OPNsense), macOS probes (Mac mini servers), Windows probes (Windows hosts in mixed labs).
 
-Each of those is its own roadmap-scale effort. Not promising any of them; just naming them so they don't accidentally creep into the committed phases (1–13). Predictive operations became Phase 10; Talos as a managed plane became Phase 11; workload depth, live verifiers, and operational maturity became Phase 12; continuous verification, backup depth, and fleet hygiene became Phase 13.
+Each of those is its own roadmap-scale effort. Not promising any of them; just naming them so they don't accidentally creep into the committed phases (1–16). Predictive operations became Phase 10; Talos as a managed plane became Phase 11; workload depth, live verifiers, and operational maturity became Phase 12; continuous verification, backup depth, and fleet hygiene became Phase 13; closing the half-wired pieces became Phase 14, NetBox deep sync Phase 15, and the Web UI Phase 16.
 
 ---
 

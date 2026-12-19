@@ -423,3 +423,55 @@ def test_unpinned_workload_images_and_appliance_eol() -> None:
     assert [(i.category, i.target_id, i.severity) for i in a_issues] == [
         ("appliance-eol", "routeros:core-gw", FindingSeverity.HIGH)
     ]
+
+
+class _FakeOMV:
+    def __init__(self, info: dict[str, Any] | Exception) -> None:
+        self.info = info
+
+    async def system_information(self) -> dict[str, Any]:
+        if isinstance(self.info, Exception):
+            raise self.info
+        return self.info
+
+    async def aclose(self) -> None:
+        return None
+
+
+async def test_appliance_versions_read_only_configured_sources_the_table_judges(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from homelab_helper.adapters import factories
+    from homelab_helper.engine import discoverers
+    from homelab_helper.engine.versions import load_eol_table
+
+    table = load_eol_table()
+    assert "openmediavault" in table
+    assert "routeros" not in table
+
+    def unconfigured() -> Any:
+        raise AssertionError("an unconfigured source must not be built")
+
+    monkeypatch.setattr(factories, "omv", unconfigured)
+    monkeypatch.setattr(factories, "mikrotik", unconfigured)
+    for var in ("URL", "USERNAME", "PASSWORD"):
+        monkeypatch.delenv(f"HOMELAB_HELPER_OMV_{var}", raising=False)
+    assert await discoverers._appliance_version_issues() == ([], set(), {})
+
+    for var in ("URL", "USERNAME", "PASSWORD"):
+        monkeypatch.setenv(f"HOMELAB_HELPER_OMV_{var}", "x")
+        monkeypatch.setenv(f"HOMELAB_HELPER_MIKROTIK_{var}", "x")
+    monkeypatch.setattr(
+        factories, "omv", lambda: _FakeOMV({"hostname": "nas01", "version": "5.6.26-1 (Usul)"})
+    )
+    issues, observed, errors = await discoverers._appliance_version_issues()
+    assert observed == {"appliance-eol"}
+    assert errors == {}
+    assert [(i.target_id, i.severity) for i in issues] == [
+        ("openmediavault:nas01", FindingSeverity.HIGH)
+    ]
+
+    monkeypatch.setattr(factories, "omv", lambda: _FakeOMV(RuntimeError("login failed")))
+    issues, observed, errors = await discoverers._appliance_version_issues()
+    assert (issues, observed) == ([], set())
+    assert errors == {"omv": "login failed"}

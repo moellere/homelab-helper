@@ -1473,19 +1473,44 @@ See `roadmap.md` Phase 13. Closes the operational follow-ups across off-site/non
 - [x] **13.2 GPU & TLS probe depth + image/firmware currency**
   - [x] Extend `probes/host/gpu.py` and `engine/reconciler.py` with bound driver, VRAM size, and active compute status; use VRAM and busy state in `engine/placement.py` and `engine/suggestions.py`
   - [x] Extract TLS certificate subject, SANs, issuer, and expiry days on HTTPS ports in `probes/network/fingerprint.py`
-  - [ ] Open `tls-cert-expiring` findings from it (`tls_expiry_issues` builds them; no discovery pass calls it). The reconcile must be scoped to the addresses scanned in that run, or a one-host scan would resolve every other host's finding
+  - [x] Open `tls-cert-expiring` findings from it (Phase 14.1)
   - [x] Add unpinned container image tag (`image-tag-unpinned`) checks in `engine/versions.py`, plus per-drive temperature baseline departures (`disk-temp-anomaly`) in `engine/disk_health.py`
-  - [ ] MikroTik/OMV version checks (`appliance_version_issues` builds them; `discover versions` does not call it)
+  - [x] OMV version checks (Phase 14.1). RouterOS is read only once the support table carries dates for it
 - [x] **13.3 Daemon probe/assertion cadences, power-policy gating & new playbooks**
   - [x] Add `probes:` and `assertions:` cadences to `engine/schedule.py` and `cli/daemon.py` with `OperationalIntent.EXPECTED_OFF` power-policy gating (P2-AC4)
   - [x] Add `guest-stopped` (expected-on guest observed stopped) and post-resize VM `restart` playbooks in `engine/playbooks.py`, plus optional scheduled digest notifications
-  - [ ] A pass that opens `guest-stopped` / `guest-restart-pending` findings: nothing does yet, so the `guest-start` playbook has nothing to act on
+  - [x] A pass that opens `guest-stopped` / `guest-restart-pending` findings (Phase 14.1)
 - [x] **13.4 NetBox deep sync & secret reference hardening**
-  - [ ] Extend `adapters/netbox.py` to sync host NIC interfaces, primary IPs, discovered VLANs/prefixes, and `Service` / `ServiceEndpoint` records. A first version was removed: it matched rows by name and patched them, so it would have overwritten operator-entered objects, and no command called it. It needs an ownership marker (as `discovered=True` is for InventoryItems) before it returns
+  - [ ] (moved to Phase 15) Extend `adapters/netbox.py` to sync host NIC interfaces, primary IPs, discovered VLANs/prefixes, and `Service` / `ServiceEndpoint` records. A first version was removed: it matched rows by name and patched them, so it would have overwritten operator-entered objects, and no command called it. It needs an ownership marker (as `discovered=True` is for InventoryItems) before it returns
   - [x] Support `op://` and `vault://` secret reference schemes in `secrets.py`, resolve `Host.credentials_ref` through `secrets.py`, and redact CLI-printed adapter errors
+
+## Phase 14 — Close the Loops
+
+See `roadmap.md` Phase 14. Wires the pieces Phases 12 and 13 left built on one side only.
+
+- [x] **14.1 Findings that had no caller**
+  - [x] `tls-cert-expiring` (`engine/tls_findings.py`): `helper discover network` reconciles the certificates it fingerprinted. A finding for `ip:port` resolves only when that host's fingerprint succeeded this run and the port was read as TLS again or was in the scan's panel and closed; an unreached host, a port outside the panel and a failed handshake resolve nothing
+  - [x] `appliance-eol`: `discover versions` reads the openmediavault release (`OpenMediaVaultAdapter.system_information`) against a new `openmediavault` section of `data/os-eol.yaml` (each major's Debian base LTS end). RouterOS has no published dates, so it has no section and the router is not read. An unconfigured source is skipped silently; a configured one that fails leaves the category unobserved
+  - [x] `guest-stopped` / `guest-restart-pending` (`engine/guest_state.py`, `DRIFT_CANDIDATE`, target `guest` = `<cluster>/<vmid>`): `discover proxmox --persist` and the daemon's `proxmox` source. Expected-on is Proxmox's own `onboot` flag; templates, locked guests (a stop-mode backup) and guests with a `STOPPED_BY_DESIGN` / `DECOMMISSIONING` intent are skipped. Restart-pending is a running VM whose pending view holds `cores`, `sockets`, `vcpus`, `memory` or `cpu`. Each guest is observed per category only when its read succeeded; a guest gone from a trusted listing resolves
+  - [ ] Live: a real expiring certificate and a real stopped start-at-boot guest (the read path ran clean against the lab 12/19/2026: 20 guests evaluated, none stopped; OMV 8 read, in support)
+- [ ] **14.2 Guest-agent memory for VMs**
+- [ ] **14.3 Playbook-drafted maintenance runs; Kubernetes-only upgrade command**
+- [ ] **14.4 Parity and hygiene**: restore drill through MCP; close #77; reconcile stale boxes in this file; print-warden live validation
+
+## Phase 15 — NetBox Deep Sync
+
+See `roadmap.md` Phase 15. Not started.
+
+- [ ] **15.1** Ownership marker and a sync core that only touches marked objects
+- [ ] **15.2** Interfaces and addresses
+- [ ] **15.3** VLANs, prefixes, `Service` / `ServiceEndpoint`
+
+## Phase 16 — Web UI
+
+See `roadmap.md` Phase 16 (was 9.7b). Not started.
 
 ## Not tracked here
 
 Phase 2 (continuous agent / time-series) is specified in `roadmap.md` but
 deliberately deferred — Phase 7 slice 2 and Phase 13 slice 3 pick it up as the
-scheduler. Post-roadmap (Phase 14+) items are deliberately not tracked.
+scheduler. Post-roadmap (Phase 17+) items are deliberately not tracked.

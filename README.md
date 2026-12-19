@@ -307,9 +307,18 @@ within 180 days of end of support, a Ceph release approaching or past its
 upstream end of life or a cluster mid-upgrade with daemons on different versions
 (all dates live in `data/os-eol.yaml`; nothing is guessed), Kubernetes nodes
 on different kubelet or Talos versions, a Kubernetes minor past upstream patch
-support or a Talos minor two releases behind, and pending Home Assistant
-updates. A source that cannot be reached is reported and its findings are left
+support or a Talos minor two releases behind, pending Home Assistant
+updates, and an openmediavault release whose Debian base is past or near end of
+support. A source that cannot be reached is reported and its findings are left
 alone.
+
+Two related checks run from other passes. `helper discover network` records a
+`tls-cert-expiring` finding for each certificate it fingerprints with 30 days
+or fewer left, and resolves one only for a host and port that scan actually
+looked at. `helper discover proxmox --persist` records `guest-stopped` for a
+guest set to start at boot that is stopped, and `guest-restart-pending` for a
+running VM with a CPU or memory change waiting on a restart; the `guest-start`
+playbook drafts the start or restart, and the trust gate decides whether it runs.
 
 ### Backup posture (Phase 8.2)
 

@@ -49,6 +49,7 @@ _RPC_FILESYSTEMS = ("FileSystemMgmt", "enumerateMountedFilesystems")
 _RPC_SMART_DEVICES = ("Smart", "enumerateDevices")
 _RPC_SHARED_FOLDERS = ("ShareMgmt", "enumerateSharedFolders")
 _RPC_SERVICES = ("Services", "getStatus")
+_RPC_SYSTEM_INFORMATION = ("System", "getInformation")
 _RPC_NFS_SHARES = ("NFS", "getShareList")
 _RPC_SMB_SHARES = ("SMB", "getShareList")
 
@@ -286,6 +287,12 @@ class OpenMediaVaultAdapter:
         await self._login()
         rows = self._rows(await self._rpc(*_RPC_SHARED_FOLDERS))
         return [parse_shared_folder(r) for r in rows]
+
+    async def system_information(self) -> dict[str, Any]:
+        """Hostname and the openmediavault release (``version``, e.g. ``7.4.16-1 (Sandworm)``)."""
+        await self._login()
+        info = await self._rpc(*_RPC_SYSTEM_INFORMATION)
+        return dict(info) if isinstance(info, dict) else {}
 
     async def list_services(self) -> list[dict[str, Any]]:
         await self._login()

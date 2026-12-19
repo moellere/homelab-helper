@@ -20,6 +20,7 @@ from sqlalchemy import select
 
 from homelab_helper.adapters.kubernetes import KubeError, workload_usage
 from homelab_helper.adapters.printwarden import PrintWardenAPIError
+from homelab_helper.config import SOURCES as CONFIG_SOURCES
 from homelab_helper.config import database_url
 from homelab_helper.db.enums import (
     DiscoverySource,
@@ -56,6 +57,7 @@ from homelab_helper.engine.dns_reconcile import (
     reconcile_external_endpoints,
     reconcile_internal_endpoints,
 )
+from homelab_helper.engine.guest_state import annotate_pending_resizes, reconcile_guest_state
 from homelab_helper.engine.hass_import import import_home_assistant
 from homelab_helper.engine.jetkvm import (
     attached_from_env,
@@ -102,6 +104,7 @@ from homelab_helper.engine.usage import (
 )
 from homelab_helper.engine.usage import rollup as usage_rollup
 from homelab_helper.engine.versions import (
+    appliance_version_issues,
     ceph_issues,
     hass_update_issues,
     k8s_eol_issues,
@@ -221,11 +224,17 @@ async def _discover_proxmox(session: AsyncSession) -> dict[str, Any]:
         status = await adapter.cluster_status()
         vms = await adapter.list_vms()
         await annotate_guest_storage(adapter, vms)
+        await annotate_pending_resizes(adapter, vms)
     finally:
         await adapter.aclose()
-    vr = await reconcile_proxmox_cluster(session, status, vms, when=datetime.now(UTC))
+    now = datetime.now(UTC)
+    vr = await reconcile_proxmox_cluster(session, status, vms, when=now)
+    guest_state = await reconcile_guest_state(
+        session, vr.cluster_name, vms, when=now, listing_trusted=vr.removal_skipped is None
+    )
     return {
         "cluster": vr.cluster_name,
+        "guest_state_findings": guest_state,
         "vms": {
             "created": len(vr.vms_created),
             "updated": len(vr.vms_updated),
@@ -419,6 +428,74 @@ def _host_version_issues(
     return issues, observed
 
 
+def _source_configured(name: str) -> bool:
+    return any(src.name == name and src.configured() for src in CONFIG_SOURCES)
+
+
+async def _appliance_versions(
+    table: dict[str, Any],
+) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    """Router and NAS releases, read only from configured sources the table can judge."""
+    appliances: list[dict[str, Any]] = []
+    errors: dict[str, str] = {}
+    if "openmediavault" in table and _source_configured("omv"):
+        try:
+            omv = factories.omv()
+            try:
+                info = await omv.system_information()
+            finally:
+                await omv.aclose()
+            appliances.append(
+                {
+                    "kind": "openmediavault",
+                    "name": str(info.get("hostname") or "omv"),
+                    "version": info.get("version"),
+                }
+            )
+        except Exception as exc:
+            errors["omv"] = redact(str(exc))
+    if "routeros" in table and _source_configured("mikrotik"):
+        try:
+            router = factories.mikrotik()
+            try:
+                name = await router.identity()
+                resource = await router.resource()
+            finally:
+                await router.aclose()
+            appliances.append(
+                {
+                    "kind": "routeros",
+                    "name": str(name or router.config.name),
+                    "version": resource.get("version"),
+                }
+            )
+        except Exception as exc:
+            errors["mikrotik"] = redact(str(exc))
+    return appliances, errors
+
+
+async def _hass_version_issues() -> tuple[list[CategoryIssue], set[str], dict[str, str]]:
+    issues: list[CategoryIssue] = []
+    try:
+        for hass in factories.hass_all():
+            try:
+                states = await hass.list_states()
+            finally:
+                await hass.aclose()
+            issues += hass_update_issues(hass.config.service_name, states)
+    except Exception as exc:
+        return [], set(), {"hass": redact(str(exc))}
+    return issues, {"hass-updates"}, {}
+
+
+async def _appliance_version_issues() -> tuple[list[CategoryIssue], set[str], dict[str, str]]:
+    eol_table = load_eol_table()
+    appliances, errors = await _appliance_versions(eol_table)
+    issues, observed = appliance_version_issues(appliances, eol_table, datetime.now(UTC).date())
+    # The category spans every appliance, so one unread appliance leaves it unobserved.
+    return issues, (set() if errors else observed), errors
+
+
 async def _discover_versions(session: AsyncSession) -> dict[str, Any]:
     """Phase 8.1: version currency from Proxmox, stored host facts and Home Assistant.
 
@@ -475,16 +552,10 @@ async def _discover_versions(session: AsyncSession) -> dict[str, Any]:
     issues += img_issues
     observed |= img_observed
 
-    try:
-        for hass in factories.hass_all():
-            try:
-                states = await hass.list_states()
-            finally:
-                await hass.aclose()
-            issues += hass_update_issues(hass.config.service_name, states)
-        observed.add("hass-updates")
-    except Exception as exc:
-        errors["hass"] = redact(str(exc))
+    for extra, seen, failed in (await _hass_version_issues(), await _appliance_version_issues()):
+        issues += extra
+        observed |= seen
+        errors.update(failed)
 
     result = await reconcile_version_findings(session, issues, observed, when=datetime.now(UTC))
     return {

@@ -266,3 +266,30 @@ async def test_an_answer_for_a_proposal_decided_elsewhere_is_not_used(sessionmak
         assert await _approvals(s) == []
         assert (await s.execute(select(WebAnswer))).scalar_one().settled_at is not None
     assert calls == []
+
+
+async def test_the_listen_pass_settles_web_answers_without_a_phone_channel(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from homelab_helper.cli.daemon import run_listen_pass  # noqa: PLC0415
+
+    url = f"sqlite+aiosqlite:///{tmp_path / 'pass.db'}"
+    monkeypatch.setenv("HOMELAB_HELPER_DATABASE_URL", url)
+    monkeypatch.delenv("HOMELAB_HELPER_APPROVAL_NOTIFY_SERVICE", raising=False)
+    engine = make_engine(url)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    async with session_scope(make_sessionmaker(engine)) as s:
+        await _one_pending_restart(s, AutonomyLevel.CONFIRM)
+    await engine.dispose()
+    assert "error" in await run_listen_pass()  # nothing to settle: the old answer
+    engine = make_engine(url)
+    async with session_scope(make_sessionmaker(engine)) as s:
+        await _answer(s, approved=False)
+    await engine.dispose()
+    out = await run_listen_pass()
+    assert len(out["web_answers"]) == 1
+    assert len(out["declined"]) == 1
+    assert out["executed"] == []
+    [answer] = await _rows(url, WebAnswer)
+    assert answer.settled_at is not None

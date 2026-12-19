@@ -94,7 +94,7 @@ tr.rail>:first-child{border-left:.4rem solid var(--rail,var(--rule))}
 .low{--rail:var(--low)}.info{--rail:var(--info)}.succeeded{--rail:var(--ok)}
 .failed{--rail:var(--critical)}.refused{--rail:var(--medium)}
 .word{color:var(--rail);font-weight:600}
-.answer{display:flex;gap:.5rem;flex-wrap:wrap}
+.answer{margin-top:.6rem}.answer form{display:flex;gap:.5rem;flex-wrap:wrap}
 .answer button{font:inherit;font-weight:600;padding:.35rem .9rem;border-radius:.3rem;cursor:pointer;
 border:1px solid var(--ink);background:var(--ink);color:var(--panel)}
 .answer button.deny{background:transparent;color:var(--ink)}
@@ -316,7 +316,7 @@ def _answer_cell(p: ProposalLog, given: WebAnswer | None, token: str, now: datet
         else ""
     )
     return (
-        f'<form method="post" action="/approvals/{_e(str(p.id))}/answer" class="answer">'
+        f'<form method="post" action="/approvals/{_e(str(p.id))}/answer">'
         f'<input type="hidden" name="token" value="{_e(token)}">'
         '<button name="answer" value="approve">Approve</button>'
         '<button name="answer" value="deny" class="deny">Deny</button>'
@@ -346,9 +346,8 @@ async def _approvals(
             select(WebAnswer).where(WebAnswer.proposal_id.in_([p.id for p in actions]))
         )
         given = {a.proposal_id: a for a in found.scalars()}
-    head = ("Proposal", "Reach", "Proposed by", "Waiting since", "Id")
     table = _table(
-        (*head, "Your answer") if form_token is not None else head,
+        ("Proposal", "Reach", "Proposed by", "Waiting since", "Id"),
         [
             (
                 "",
@@ -358,16 +357,17 @@ async def _approvals(
                         f'<br><span class="quiet">{_e(p.description)}</span>'
                         if p.description
                         else ""
+                    )
+                    + (
+                        f'<div class="answer">{_answer_cell(p, given.get(p.id), form_token, now)}'
+                        "</div>"
+                        if form_token is not None
+                        else ""
                     ),
                     _e(p.blast_radius),
                     _e(p.proposed_by),
                     _when(p.proposed_at, now),
                     f"<code>{_e(str(p.id)[:8])}</code>",
-                    *(
-                        [_answer_cell(p, given.get(p.id), form_token, now)]
-                        if form_token is not None
-                        else []
-                    ),
                 ],
             )
             for p in actions

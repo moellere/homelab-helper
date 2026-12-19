@@ -1,12 +1,14 @@
 # Web pages
 
 `helper serve` puts what the harness knows in a browser: what is wrong, what is
-waiting on you, what it did, and what runs where. The pages only read. You
-still approve from the phone or the terminal.
+waiting on you, what it did, and what runs where. By default the pages only
+read, and you approve from the phone or the terminal. With `--approvals` a
+signed-in person can also answer a waiting action from the page.
 
 ```bash
 helper serve                          # http://127.0.0.1:8710/
 helper serve --host 0.0.0.0 --port 8710
+helper serve --approvals              # adds Approve and Deny; needs sign-in
 ```
 
 It is the [status endpoint](status-endpoint.md)'s process with pages added, so
@@ -79,8 +81,45 @@ Put TLS in front of either on any network you do not trust. The pages show
 finding titles, host names and addresses, and the targets of actions; values
 the harness knows to be secrets are replaced with `***`.
 
+## Approving from the page
+
+`helper serve --approvals` adds Approve and Deny to each row of "Waiting on
+you". It needs the sign-in above (the command refuses to start without it): an
+answer is recorded under a person's name, never under a shared token.
+
+A click does one thing: it records your answer. The web process builds no
+adapter, holds no credential that can change anything, and cannot run an
+action. The approval listener (`helper daemon`, on the host that does hold the
+credentials) picks the answer up at its next pass and treats it exactly like a
+tap on the phone:
+
+- policy is decided first. Where the action's cell is at `PROPOSE` or blocked,
+  nothing runs, whoever approved;
+- the answer goes on the trust history as an `approval` event with channel
+  `web` and your name as the responder, and onto the receipt;
+- an approved action that is still pending runs through the executor, with no
+  override. A Deny runs nothing.
+
+So expect a delay of up to one listener interval between the click and the
+action. The row shows "waiting for the listener" until then, and afterwards
+the outcome appears under "Actions taken". An approval the listener could not
+pick up within two hours is not acted on; answer again.
+
+One answer per proposal: while an answer is waiting, a second one is refused.
+
+`HOMELAB_HELPER_WEB_APPROVERS` (comma-separated user names, set where the
+listener runs) narrows who can approve: an approval from anyone else is
+recorded as refused and runs nothing. Unset, anyone who can sign in can
+approve. The listener settles web answers even with no phone channel
+configured.
+
+The form is accepted only from a signed-in session, with the token that
+session's page carried, and from the pages' own origin (`PUBLIC_URL`).
+
 ## What the pages cannot do
 
-There is no button. No route acknowledges a finding, approves a proposal,
-starts a run, or grants, elevates or overrides anything on the trust gradient;
-every route is a `GET`, and a test holds the app to that.
+Without `--approvals` there is no button: every route is a `GET`, and a test
+holds the app to that. With it there is exactly one route that is not, and it
+only records an answer. Either way no route acknowledges a finding, starts a
+run, or grants, elevates or overrides anything on the trust gradient, and the
+web process never imports the executor.

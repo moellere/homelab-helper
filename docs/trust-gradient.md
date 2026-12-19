@@ -92,6 +92,11 @@ with Approve and Deny. Your tap is recorded as an approval event on the same
 history the CLI writes to. Deny, or no answer within the timeout, executes
 nothing and leaves the proposal pending for the CLI path.
 
+The same answer can be given in a browser: `helper serve --approvals` adds
+Approve and Deny to the "Waiting on you" page for people signed in through
+your identity provider. The page only records the answer; the listener applies
+the same rules to it as to a tap. See [Web pages](web-ui.md#approving-from-the-page).
+
 **Whose tap counts.** The answer comes back as an event on Home Assistant's
 bus, and anything holding a Home Assistant token can fire an event with the
 same button id. So the id alone is never an approval:

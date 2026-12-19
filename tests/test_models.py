@@ -85,6 +85,7 @@ async def test_expected_tables_in_metadata() -> None:
         "maintenance_run",
         "digest_run",
         "source_run",
+        "web_answer",
         "execution_receipt",
     }
     assert set(Base.metadata.tables.keys()) == expected

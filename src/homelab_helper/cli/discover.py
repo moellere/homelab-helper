@@ -42,6 +42,7 @@ from homelab_helper.engine.dns_reconcile import (
     reconcile_external_endpoints,
     reconcile_internal_endpoints,
 )
+from homelab_helper.engine.guest_state import annotate_pending_resizes, reconcile_guest_state
 from homelab_helper.engine.hass_import import import_home_assistant
 from homelab_helper.engine.host_probe import (
     HostProbeRequest,
@@ -81,6 +82,7 @@ from homelab_helper.engine.stray_export import (
     reconcile_stray_exports,
 )
 from homelab_helper.engine.talos_probe import TalosProbeRequest, probe_talos, select_talos_probes
+from homelab_helper.engine.tls_findings import reconcile_tls_expiry
 from homelab_helper.engine.virt_reconcile import (
     annotate_guest_storage,
     reconcile_proxmox_cluster,
@@ -449,6 +451,7 @@ def discover_proxmox(
             vms = await adapter.list_vms()
             if persist:
                 await annotate_guest_storage(adapter, vms)
+                await annotate_pending_resizes(adapter, vms)
 
             cluster_label = status["name"] or standalone_cluster_name(status, vms)
             console.print(
@@ -476,6 +479,12 @@ def discover_proxmox(
                         vr = await reconcile_proxmox_cluster(
                             session, status, vms, when=datetime.now(UTC)
                         )
+                        guest_state = await reconcile_guest_state(
+                            session,
+                            vr.cluster_name,
+                            vms,
+                            listing_trusted=vr.removal_skipped is None,
+                        )
                     console.print(
                         f"[green]persisted[/green]: cluster {vr.cluster_name} "
                         f"({'new' if vr.cluster_created else 'updated'}), "
@@ -488,6 +497,10 @@ def discover_proxmox(
                             else ""
                         )
                         + (" (legacy row removed)" if vr.legacy_cluster_removed else "")
+                    )
+                    console.print(
+                        "  guest-state findings: "
+                        + (", ".join(f"{n} {k}" for k, n in guest_state.items() if n) or "none")
                     )
                     if vr.vms_removed:
                         console.print(
@@ -680,7 +693,7 @@ def discover_network(
                 table.add_column("ip", no_wrap=True)
                 table.add_column("open ports", overflow="fold")
                 table.add_column("identified services", overflow="fold")
-                identified: list[tuple[str, list[dict[str, object]]]] = []
+                fingerprinted: list[dict[str, Any]] = []
 
                 if no_fingerprint:
                     for h in live:
@@ -701,7 +714,10 @@ def discover_network(
                             triggered_by="manual",
                         )
                         services = (fp_result.raw_payload or {}).get("services", [])
-                        identified.append((h["ip"], services))
+                        if fp_result.success:
+                            fingerprinted.append(
+                                {"ip": h["ip"], "open_ports": h["open_ports"], "services": services}
+                            )
                         svc_str = (
                             ", ".join(
                                 (f"{s['port']}:{s.get('service') or s.get('hint', '?')}")
@@ -716,6 +732,13 @@ def discover_network(
                         )
 
                 console.print(table)
+                if fingerprinted:
+                    tls = await reconcile_tls_expiry(session, fingerprinted, scan_probe.ports)
+                    if any(tls.counts().values()):
+                        console.print(
+                            "tls-cert-expiring findings: "
+                            + ", ".join(f"{n} {k}" for k, n in tls.counts().items() if n)
+                        )
             return 0
         finally:
             await db_engine.dispose()

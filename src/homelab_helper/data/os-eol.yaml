@@ -45,3 +45,14 @@ kubernetes:
 talos:
   "1.11": {eol: 2026-04-27, basis: "two newer minors released (v1.13.0)"}
   "1.12": {eol: 2026-09-03, basis: "two newer minors released (v1.14.0)"}
+
+# Appliances (Phase 13.2 / 14.1), keyed by major (or major.minor) version.
+# openmediavault has no published end-of-life dates of its own: each major is
+# built on one Debian release, so its security updates end when that Debian's
+# do. RouterOS publishes no end-of-support dates, so it has no section; add
+# `routeros:` here if a date is ever announced and the MikroTik source is read.
+openmediavault:
+  "5": {codename: usul, eol: 2024-06-30, basis: "Debian 10 LTS end"}
+  "6": {codename: shaitan, eol: 2026-08-31, basis: "Debian 11 LTS end"}
+  "7": {codename: sandworm, eol: 2028-06-30, basis: "Debian 12 LTS end"}
+  "8": {codename: synchrony, eol: 2030-06-30, basis: "Debian 13 LTS end"}

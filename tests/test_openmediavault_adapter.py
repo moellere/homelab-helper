@@ -147,6 +147,7 @@ _RESPONSES: dict[tuple[str, str], object] = {
         "total": 1,
         "data": [{"name": "smb", "enabled": True, "running": True}],
     },
+    ("System", "getInformation"): {"hostname": "nas01", "version": "7.4.16-1 (Sandworm)"},
     ("NFS", "getShareList"): [{"uuid": "n1", "sharedfoldername": "media", "client": "10.0.1.0/24"}],
     ("SMB", "getShareList"): [{"uuid": "s1", "name": "media", "sharedfoldername": "media"}],
 }
@@ -198,6 +199,15 @@ async def test_services_unwraps_total_data_shape() -> None:
     finally:
         await adapter.aclose()
     assert services == [{"name": "smb", "title": "smb", "enabled": True, "running": True}]
+
+
+async def test_system_information_reads_the_release() -> None:
+    adapter = _adapter(_default_handler)
+    try:
+        info = await adapter.system_information()
+    finally:
+        await adapter.aclose()
+    assert info == {"hostname": "nas01", "version": "7.4.16-1 (Sandworm)"}
 
 
 async def test_shared_folders_read() -> None:

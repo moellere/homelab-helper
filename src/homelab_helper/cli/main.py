@@ -104,12 +104,25 @@ def version_cmd() -> None:
 def serve_cmd(
     host: str = typer.Option("127.0.0.1", "--host", help="Bind address."),
     port: int = typer.Option(8710, "--port", help="TCP port."),
+    approvals: bool = typer.Option(
+        False,
+        "--approvals",
+        help="Let a signed-in person approve or deny a waiting action from the page.",
+    ),
 ) -> None:
-    """Serve the read-only web pages, plus GET /status and /healthz (blocking)."""
-    from homelab_helper.status_api import serve  # noqa: PLC0415 - FastAPI only when serving
+    """Serve the web pages, plus GET /status and /healthz (blocking)."""
+    from homelab_helper.status_api import build_app  # noqa: PLC0415 - FastAPI only when serving
+    from homelab_helper.web_auth import WebAuthConfigError  # noqa: PLC0415
+
+    try:
+        web = build_app(ui=True, approvals=approvals)
+    except WebAuthConfigError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=2) from exc
+    import uvicorn  # noqa: PLC0415
 
     console.print(f"serving pages on http://{host}:{port}/")
-    serve(host, port, ui=True)
+    uvicorn.run(web, host=host, port=port, log_level="info")
 
 
 if __name__ == "__main__":  # pragma: no cover

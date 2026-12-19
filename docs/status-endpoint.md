@@ -8,7 +8,8 @@ up next to everything else on the wall instead of only in a terminal.
 
 It is a read. The endpoint has two `GET` routes and nothing that acknowledges a
 finding, approves a proposal or touches the trust gradient; a test holds it to
-that. Approving still happens on the phone (`helper approvals`) or at the CLI.
+that. Approving happens on the phone (`helper approvals`), at the CLI, or on
+the [web pages](web-ui.md#approving-from-the-page) when `helper serve --approvals` is running.
 
 ## In the terminal
 

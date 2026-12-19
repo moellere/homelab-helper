@@ -25,6 +25,7 @@ from .source_run import SourceRun
 from .trust import CellTrust, Domain, ElevationWindow, TrustBoundary, TrustHistory
 from .usage import UsageSample
 from .virtualization import Cluster, VirtualMachine
+from .web_answer import WebAnswer
 
 __all__ = [
     "AssertionRun",
@@ -53,4 +54,5 @@ __all__ = [
     "TrustHistory",
     "UsageSample",
     "VirtualMachine",
+    "WebAnswer",
 ]

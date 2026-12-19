@@ -22,27 +22,23 @@ listener asks the phone and runs it where the credentials live.
 
 from __future__ import annotations
 
-import asyncio
 import os
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
-import httpx
-import jwt
 from mcp.server.auth.provider import AccessToken
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import AnyHttpUrl
 
-if TYPE_CHECKING:
-    from collections.abc import Callable
+from homelab_helper.oidc import TokenChecker
 
+if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer
     from starlette.applications import Starlette
 
 PREFIX = "HOMELAB_HELPER_MCP_OAUTH_"
-ALGORITHMS = ("RS256", "ES256")
 LOOPBACK = frozenset({"127.0.0.1", "::1", "localhost"})
 REMOTE_HIDDEN_TOOLS = ("execute_proposal", "execute_maintenance_run")
 
@@ -93,49 +89,8 @@ class OAuthConfig:
         )
 
 
-def _discover_jwks_url(issuer: str) -> str:
-    url = issuer.rstrip("/") + "/.well-known/openid-configuration"
-    found = httpx.get(url, timeout=10.0).raise_for_status().json().get("jwks_uri")
-    if not isinstance(found, str) or not found:
-        raise McpHttpConfigError(f"{url} names no jwks_uri")
-    return found
-
-
-class JwtVerifier:
-    """Accepts a bearer token only when the issuer signed it for us and names an allowed group."""
-
-    def __init__(self, cfg: OAuthConfig, *, key_for: Callable[[str], Any] | None = None) -> None:
-        self._cfg = cfg
-        self._key_for = key_for
-        self._jwks: jwt.PyJWKClient | None = None
-
-    def _signing_key(self, token: str) -> Any:
-        if self._key_for is not None:
-            return self._key_for(token)
-        if self._jwks is None:
-            self._jwks = jwt.PyJWKClient(self._cfg.jwks_url or _discover_jwks_url(self._cfg.issuer))
-        return self._jwks.get_signing_key_from_jwt(token).key
-
-    def _claims(self, token: str) -> dict[str, Any] | None:
-        try:
-            claims: dict[str, Any] = jwt.decode(
-                token,
-                self._signing_key(token),
-                algorithms=list(ALGORITHMS),
-                audience=self._cfg.audience,
-                issuer=self._cfg.issuer,
-                options={"require": ["exp", "iss", "aud"]},
-            )
-        except (jwt.PyJWTError, httpx.HTTPError, McpHttpConfigError):
-            return None
-        held = claims.get(self._cfg.groups_claim)
-        if not isinstance(held, list) or not self._cfg.groups.intersection(map(str, held)):
-            return None
-        return claims
-
-    async def claims(self, token: str) -> dict[str, Any] | None:
-        """The verified claims, or ``None`` for any token we would not accept."""
-        return await asyncio.to_thread(self._claims, token)
+class JwtVerifier(TokenChecker):
+    """The token check, in the shape the MCP SDK asks a resource server for."""
 
     async def verify_token(self, token: str) -> AccessToken | None:
         claims = await self.claims(token)

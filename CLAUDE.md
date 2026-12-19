@@ -76,6 +76,9 @@ src/homelab_helper/
 status_api.py       GET /status and /healthz (`helper status serve`)
 web_ui.py           read-only HTML pages on the same app (`helper serve`); GET only
 web_auth.py         OIDC browser sign-in for those pages (code + PKCE, signed cookie)
+web_approve.py      the one POST route (`helper serve --approvals`): records a WebAnswer row,
+                    nothing else; the listener settles it. Never imports the executor
+oidc.py             the signed-token check shared by web_auth and mcp_server/http
 mcp_server/        MCP tools over stdio (helper mcp serve), one module per domain;
                     http.py serves them over Streamable HTTP as an OAuth resource
                     server (--http), without the tools that execute
@@ -225,7 +228,10 @@ never raises into the executor — a lost notification must not alter what
 happened or what was recorded. The playbook registry (`engine/playbooks.py`) is the "Triage agent" and it is
 deliberately deterministic: a finding's fields pick the manifest, an LLM may
 narrate a finding but never drafts a remediation. The listener and the daemon
-(`cli/daemon.py`) are triggers like the MCP tool — never authorities.
+(`cli/daemon.py`) are triggers like the MCP tool — never authorities. An answer
+given on a web page is a `WebAnswer` row and nothing more until the listener
+settles it by the same rules as a phone tap; the web process must stay unable
+to import the executor.
 When adding an action kind: manifest schema (`engine/manifest.py`) **and**
 `parse_manifest`, a rollback strategy with a read-only verifier in
 `engine/rollback.py`, `REVERSIBLE_ACTION_KINDS` in `engine/escalation.py` only
@@ -345,7 +351,7 @@ Build state by phase (see `docs/backlog.md` for the authoritative punch list):
 | 13 — Continuous verification, backup depth | Built; backups, probes and image checks live-validated, playbooks and `op://`/`vault://` not (11/22/2026): off-site and declared backup targets, `discover restore-drill`, GPU and TLS probe depth, unpinned-image and drive-thermal checks, `guest-start` and `cluster-upgrade` playbooks, `op://` / `vault://` references. `tls-cert-expiring` and appliance-version findings were wired in Phase 14.1; NetBox interface/VLAN/service sync is Phase 15 |
 | 14 — Close the loops | Build complete. 14.1 built (12/19/2026): `tls-cert-expiring` from `discover network`, `appliance-eol` for openmediavault, `guest-stopped` / `guest-restart-pending` from `discover proxmox`. 14.2 built (12/19/2026): `discover usage` reads each running VM's `/proc/meminfo` through the guest agent, and a VM's `mem-grow` is judged on that series alone. 14.3 built (12/19/2026): the daemon's playbook pass drafts the whole `MaintenanceRun` for a `pve-updates` or `talos-eol` finding (`--maintenance-runs`), and `plan-talos --kubernetes` alone plans a Kubernetes-only upgrade. 14.4 built (12/19/2026): MCP `record_restore_drill`, backlog reconciled, print-warden validated live. Live rows for 14.1–14.3 wait on a real expiring certificate, a week of guest-memory readings and a node with updates pending. Phase 16 is the Web UI |
 | 15 — NetBox deep sync | Build complete (12/19/2026), mock-tested only (no NetBox in the operator's lab): the `homelab-helper` tag is the ownership marker (`helper netbox bootstrap` creates it), `adapters/netbox_owned.py` creates, patches and deletes only tagged objects and reports an untagged same-name object as a conflict, and `helper netbox sync-network <host> [--dry-run]` mirrors interfaces and addresses. Primary IP is proposed, never set. 15.3: `sync-vlans` (each UniFi controller's networks as VLANs and prefixes, scoped per controller by description) and `sync-services <host>` (fingerprinted TCP ports as Services on the Device) |
-| 16 — Web UI | 16.1 built (12/19/2026): `helper serve` adds read-only pages (overview, findings, waiting on you, actions taken, maintenance, hosts, diagram) to the status endpoint's app; GET only, rendered from rows, escaped and redacted. 16.2 in progress: browser sign-in for the pages built (`web_auth.py`, OIDC code flow with PKCE, group allowlist, signed session cookie); approving from a page is next and must only record an answer for the listener (the web process never imports the executor). 16.3 (chat) not started |
+| 16 — Web UI | 16.1 built (12/19/2026): `helper serve` adds read-only pages (overview, findings, waiting on you, actions taken, maintenance, hosts, diagram) to the status endpoint's app; GET only, rendered from rows, escaped and redacted. 16.2 built (12/19/2026): browser sign-in (`web_auth.py`, OIDC code flow with PKCE, group allowlist, signed session cookie) and, with `helper serve --approvals`, Approve / Deny on the page: `web_approve.py` only records a `WebAnswer`, and `engine/listener.settle_web_answers` decides policy first, records the `approval` event (channel `web`) and runs it through the executor with `override=None`. The web process never imports the executor, the listener or `mcp_server` (`test_the_web_process_never_imports_the_executor_or_the_tools`). Not run live. 16.3 (chat) not started |
 | 6 — L2 execution & trust gradient | Build complete: schema + `decide()` (A), executor + receipts + Proxmox power write path (B), auto-escalation (C), snapshot/rollback orchestrator (D), elevation windows + kill switch + boundaries (E), per-action override + read-only MCP trust surface (F), agent-side `propose_action` + manifest schema + secret references (agent-access items 4–6). All six ACs implemented; live-fleet validation outstanding |
 
 Live-fleet validation: Phases 4–7 are signed off against the operator's lab

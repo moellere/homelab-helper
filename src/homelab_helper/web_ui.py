@@ -5,7 +5,9 @@
 network is contacted, so the pages work with every source down. There is no
 route here that acknowledges a finding, approves a proposal or touches the
 trust gradient, and ``tests/test_web_ui.py`` holds the app to GET-only and to
-never importing the executor or an LLM.
+never importing the executor or an LLM. With ``helper serve --approvals`` the
+"Waiting on you" page also draws Approve and Deny forms; the route they post
+to lives in ``web_approve`` and only records the answer.
 
 The pages are plain server-rendered HTML with one stylesheet and no script of
 their own (the diagram page loads the same pinned mermaid.js as ``helper
@@ -20,7 +22,7 @@ import json
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
 from sqlalchemy import select
 
@@ -32,6 +34,7 @@ from homelab_helper.db.models import (
     MaintenanceRun,
     ProposalLog,
     ReconciliationFinding,
+    WebAnswer,
 )
 from homelab_helper.engine.diagram import MERMAID_CDN, build_model, render_mermaid
 from homelab_helper.engine.status import OPEN_STATUSES, snapshot
@@ -91,6 +94,11 @@ tr.rail>:first-child{border-left:.4rem solid var(--rail,var(--rule))}
 .low{--rail:var(--low)}.info{--rail:var(--info)}.succeeded{--rail:var(--ok)}
 .failed{--rail:var(--critical)}.refused{--rail:var(--medium)}
 .word{color:var(--rail);font-weight:600}
+.answer{margin-top:.6rem}.answer form{display:flex;gap:.5rem;flex-wrap:wrap}
+.answer button{font:inherit;font-weight:600;padding:.35rem .9rem;border-radius:.3rem;cursor:pointer;
+border:1px solid var(--ink);background:var(--ink);color:var(--panel)}
+.answer button.deny{background:transparent;color:var(--ink)}
+.answer button:focus-visible{outline:2px solid var(--link);outline-offset:2px}
 .scroll{overflow-x:auto}
 td code,td time,td .word,td a.name{white-space:nowrap}
 dl{display:grid;grid-template-columns:max-content 1fr;gap:.35rem 1.5rem;margin:1rem 0}
@@ -145,7 +153,20 @@ def _table(head: Iterable[str], rows: list[tuple[str, list[str]]], *, empty: str
     return "".join(out)
 
 
-def page(title: str, body: str, *, current: str, health: str | None = None) -> HTMLResponse:
+READ_ONLY_NOTE = "These pages only read; approve and run from the phone or the CLI."
+APPROVALS_NOTE = (
+    "An answer given here is only recorded; the approval listener checks policy and runs it."
+)
+
+
+def page(
+    title: str,
+    body: str,
+    *,
+    current: str,
+    health: str | None = None,
+    note: str = READ_ONLY_NOTE,
+) -> HTMLResponse:
     nav = "".join(
         f'<a href="{href}"{" aria-current=page" if href == current else ""}>{label}</a>'
         for href, label in _NAV
@@ -160,8 +181,8 @@ def page(title: str, body: str, *, current: str, health: str | None = None) -> H
         '<link rel="stylesheet" href="/ui.css"></head><body>'
         f'<header{style}><nav aria-label="Pages">{nav}</nav></header>'
         f"<main>{body}</main>"
-        f"<footer>homelab-helper {html.escape(__version__)}. These pages only read; "
-        "approve and run from the phone or the CLI.</footer></body></html>"
+        f"<footer>homelab-helper {html.escape(__version__)}. {html.escape(note)}"
+        "</footer></body></html>"
     )
     return HTMLResponse(doc, headers={"Cache-Control": "no-store"})
 
@@ -280,7 +301,32 @@ async def _finding(session: AsyncSession, now: datetime, fingerprint: str) -> HT
     return page(f.title, body, current="/findings")
 
 
-async def _approvals(session: AsyncSession, now: datetime) -> HTMLResponse:
+def _answer_cell(p: ProposalLog, given: WebAnswer | None, token: str, now: datetime) -> str:
+    """The Approve / Deny form for one proposal, or what was already answered."""
+    if given is not None and given.settled_at is None:
+        word = "Approved" if given.approved else "Denied"
+        return (
+            f'<span class="word">{word}</span> by {_e(given.responder)}, '
+            f"{_when(given.answered_at, now)}"
+            '<br><span class="quiet">Waiting for the listener to pick it up.</span>'
+        )
+    last = (
+        f'<br><span class="quiet">Last answer: {_e(given.outcome)}</span>'
+        if given is not None and given.outcome
+        else ""
+    )
+    return (
+        f'<form method="post" action="/approvals/{_e(str(p.id))}/answer">'
+        f'<input type="hidden" name="token" value="{_e(token)}">'
+        '<button name="answer" value="approve">Approve</button>'
+        '<button name="answer" value="deny" class="deny">Deny</button>'
+        f"</form>{last}"
+    )
+
+
+async def _approvals(
+    session: AsyncSession, now: datetime, form_token: str | None = None
+) -> HTMLResponse:
     rows = (
         (
             await session.execute(
@@ -294,6 +340,12 @@ async def _approvals(session: AsyncSession, now: datetime) -> HTMLResponse:
         .all()
     )
     actions = [p for p in rows if (p.artifact or {}).get("kind") == "action"]
+    given: dict[Any, WebAnswer] = {}
+    if form_token is not None and actions:
+        found = await session.execute(
+            select(WebAnswer).where(WebAnswer.proposal_id.in_([p.id for p in actions]))
+        )
+        given = {a.proposal_id: a for a in found.scalars()}
     table = _table(
         ("Proposal", "Reach", "Proposed by", "Waiting since", "Id"),
         [
@@ -304,6 +356,12 @@ async def _approvals(session: AsyncSession, now: datetime) -> HTMLResponse:
                     + (
                         f'<br><span class="quiet">{_e(p.description)}</span>'
                         if p.description
+                        else ""
+                    )
+                    + (
+                        f'<div class="answer">{_answer_cell(p, given.get(p.id), form_token, now)}'
+                        "</div>"
+                        if form_token is not None
                         else ""
                     ),
                     _e(p.blast_radius),
@@ -316,13 +374,29 @@ async def _approvals(session: AsyncSession, now: datetime) -> HTMLResponse:
         ],
         empty="Nothing is waiting on you.",
     )
+    how = (
+        "Approve or deny here, from the phone notification, or run "
+        if form_token is not None
+        else "Approve from the phone notification, or run "
+    )
     body = (
         "<h1>Waiting on you</h1>"
         "<p>Actions the harness has drafted and will not run without your word. "
-        "Approve from the phone notification, or run "
-        "<code>helper exec run &lt;id&gt;</code>.</p>" + table
+        f"{how}<code>helper exec run &lt;id&gt;</code>.</p>"
+        + (
+            '<p class="quiet">An approval is acted on at the listener\'s next pass, and only '
+            "where policy allows the action at all.</p>"
+            if form_token is not None
+            else ""
+        )
+        + table
     )
-    return page("Waiting on you", body, current="/approvals")
+    return page(
+        "Waiting on you",
+        body,
+        current="/approvals",
+        note=APPROVALS_NOTE if form_token is not None else READ_ONLY_NOTE,
+    )
 
 
 async def _receipts(session: AsyncSession, now: datetime) -> HTMLResponse:
@@ -483,8 +557,13 @@ def mount_ui(
     app: FastAPI,
     sessionmaker: async_sessionmaker[AsyncSession],
     guard: Callable[..., object],
+    form_token: Callable[[Request], str] | None = None,
 ) -> None:
-    """Add the pages to ``app``. ``guard`` is the token check, applied to every page."""
+    """Add the pages to ``app``. ``guard`` is the token check, applied to every page.
+
+    ``form_token`` (only with ``--approvals``) makes the form token for the
+    person a request comes from; with it the approvals page draws its forms.
+    """
     deps = [Depends(guard)]
 
     def _now() -> datetime:
@@ -510,9 +589,10 @@ def mount_ui(
             return await _finding(session, _now(), fingerprint)
 
     @app.get("/approvals", dependencies=deps, response_class=HTMLResponse)
-    async def approvals() -> HTMLResponse:
+    async def approvals(request: Request) -> HTMLResponse:
+        token = form_token(request) if form_token is not None else None
         async with sessionmaker() as session:
-            return await _approvals(session, _now())
+            return await _approvals(session, _now(), token)
 
     @app.get("/receipts", dependencies=deps, response_class=HTMLResponse)
     async def receipts() -> HTMLResponse:

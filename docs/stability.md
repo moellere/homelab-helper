@@ -103,8 +103,10 @@ structured output uses the MCP tools, which exist for exactly that.
 
 ## MCP tools
 
-`helper mcp serve` exposes these over stdio. Names and argument names are
-stable; results are JSON objects that only ever gain keys.
+`helper mcp serve` exposes these over stdio, and `helper mcp serve --http`
+over Streamable HTTP for [hosted clients](remote-mcp.md), where the two tools
+that run something are left out unless `--allow-execute` is given. Names and
+argument names are stable; results are JSON objects that only ever gain keys.
 
 | Area | Tools |
 |---|---|

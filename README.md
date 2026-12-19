@@ -575,6 +575,9 @@ claude mcp add homelab -- helper mcp serve
 ```
 
 For Claude Desktop, add the same command under `mcpServers` in its config.
+For a hosted client (the Claude apps on the web and phone), `helper mcp serve
+--http` serves the same tools at `/mcp` behind your identity provider's
+sign-in; see `docs/remote-mcp.md`.
 Nothing the server can do writes to the lab: tools read the harness DB, run
 read-only discovery, or draft proposals for you to act on. Source credentials
 come from the same `HOMELAB_HELPER_*` env vars as the CLI.

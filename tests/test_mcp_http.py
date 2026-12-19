@@ -15,6 +15,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from typer.testing import CliRunner
 
 from homelab_helper.cli.main import app as cli
+from homelab_helper.cli.main import click_app
 from homelab_helper.mcp_server import server
 from homelab_helper.mcp_server.http import (
     REMOTE_HIDDEN_TOOLS,
@@ -163,7 +164,9 @@ def test_remote_profile_hides_the_tools_that_run_something() -> None:
     assert set(REMOTE_HIDDEN_TOOLS) == {"execute_proposal", "execute_maintenance_run"}
 
 
-def test_cli_help_names_the_http_mode() -> None:
-    result = CliRunner().invoke(cli, ["mcp", "serve", "--help"])
-    assert result.exit_code == 0
-    assert "--http" in result.stdout
+def test_cli_serve_declares_the_http_options() -> None:
+    serve = click_app.commands["mcp"].commands["serve"]  # type: ignore[attr-defined]
+    assert {"http", "host", "port", "allow_execute", "allowed_host"} <= {
+        p.name for p in serve.params
+    }
+    assert CliRunner().invoke(cli, ["mcp", "serve", "--help"]).exit_code == 0

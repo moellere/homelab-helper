@@ -140,6 +140,15 @@ def parse_lsblk_json(content: str) -> list[BlockDevice]:
     return devices
 
 
+# Read-only images are always 100% used: a snap or an ISO is not a disk filling up.
+_IMAGE_FSTYPES = frozenset({"squashfs", "iso9660", "erofs", "cramfs", "udf"})
+
+
+def is_image_mount(mountpoint: str, fstype: str | None = None) -> bool:
+    """A read-only image mount (snap, ISO), which capacity trends must not judge."""
+    return (fstype or "").lower() in _IMAGE_FSTYPES or mountpoint.startswith("/snap/")
+
+
 def mounted_filesystems_from_devices(
     devices: list[dict[str, Any]] | list[BlockDevice],
 ) -> list[dict[str, Any]]:
@@ -153,7 +162,11 @@ def mounted_filesystems_from_devices(
             if not isinstance(node, dict):
                 continue
             mp = node.get("mountpoint")
-            if isinstance(mp, str) and mp.startswith("/"):
+            if (
+                isinstance(mp, str)
+                and mp.startswith("/")
+                and not is_image_mount(mp, node.get("fstype"))
+            ):
                 size = _coerce_int(
                     node.get("fssize_bytes")
                     or node.get("fssize")
@@ -297,6 +310,7 @@ __all__ = [
     "BlockDevice",
     "HostStorageOutput",
     "HostStorageProbe",
+    "is_image_mount",
     "mounted_filesystems_from_devices",
     "parse_lsblk_json",
 ]

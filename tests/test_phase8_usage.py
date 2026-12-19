@@ -273,3 +273,34 @@ async def test_summarize_many_matches_summarize_from_one_query(sessionmaker) -> 
             assert many[key] == one
         assert many["lab/none"] == {"subject": "lab/none", "samples": 0}
         assert set(await summarize_many(s, subject_type="guest", now=now)) == {"lab/1", "lab/2"}
+
+
+async def test_guest_memory_reading_rides_the_newest_bucket_and_survives_a_reroll(
+    sessionmaker,
+) -> None:
+    from homelab_helper.engine.usage import record_guest_memory
+
+    points = [_guest_point(60 * h, 0.1, 3.9 * G) for h in range(3)]
+    buckets = rollup(points, points, resolution=HOUR, fields=GUEST_FIELDS)
+    now = T0 + timedelta(hours=2, minutes=20)
+    key = {"subject_type": "guest", "subject_key": "lab/100", "label": "web", "resolution": HOUR}
+    async with session_scope(sessionmaker) as s:
+        # No bucket yet: a reading never creates a row of its own.
+        assert not await record_guest_memory(s, "lab/100", total=4 * G, available=3 * G, now=now)
+        await record_usage(s, buckets=buckets, **key)
+        assert await record_guest_memory(s, "lab/100", total=4 * G, available=3 * G, now=now)
+        # A lower reading in the same hour keeps the hour's peak.
+        assert await record_guest_memory(s, "lab/100", total=4 * G, available=3.5 * G, now=now)
+        # A bucket older than two hours is not a home for a fresh reading.
+        late = now + timedelta(hours=5)
+        assert not await record_guest_memory(s, "lab/100", total=4 * G, available=1 * G, now=late)
+        again = await record_usage(s, buckets=buckets, **key)
+        assert again.updated == 3
+        summary = await summarize(
+            s, subject_type="guest", subject_key="lab/100", now=T0 + timedelta(days=1)
+        )
+    assert summary["samples"] == 3  # the reading did not split the history
+    assert summary["guest_mem_samples"] == 1
+    assert summary["guest_mem_total"] == 4 * G
+    assert summary["guest_mem_peak"] == 1 * G
+    assert summary["mem_peak"] == round(3.9 * G)  # the hypervisor's figure is untouched

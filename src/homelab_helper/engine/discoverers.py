@@ -99,6 +99,7 @@ from homelab_helper.engine.usage import STORAGE_FIELDS as USAGE_STORAGE_FIELDS
 from homelab_helper.engine.usage import (
     pool_history,
     prune_usage,
+    record_guest_memory,
     record_usage,
     record_workload_usage,
 )
@@ -788,12 +789,31 @@ async def _discover_storage(session: AsyncSession) -> dict[str, Any]:
     return {"findings": result.counts(), "issues": len(issues), "errors": errors}
 
 
+async def _guest_memory_readings(
+    adapter: Any, vms: list[tuple[str, str, int]]
+) -> dict[str, dict[str, int]]:
+    """In-guest memory per running VM. A VM with no agent, or not Linux, has no reading."""
+    gate = asyncio.Semaphore(8)
+    out: dict[str, dict[str, int]] = {}
+
+    async def read(key: str, node: str, vmid: int) -> None:
+        try:
+            async with gate:
+                out[key] = await adapter.guest_meminfo(node, vmid)
+        except Exception:
+            return
+
+    await asyncio.gather(*(read(*vm) for vm in vms))
+    return out
+
+
 async def _discover_usage(session: AsyncSession) -> dict[str, Any]:
     """Phase 8.3: hourly and daily usage rollups from Proxmox RRD, then prune."""
     adapter = factories.proxmox()
     try:
         status = await adapter.cluster_status()
         cluster = str(status.get("name") or "proxmox")
+        vms = await adapter.list_vms()
         subjects: list[tuple[str, str, str | None, str, int | None, str | None]] = [
             ("host", str(n["node"]), str(n["node"]), str(n["node"]), None, None)
             for n in await adapter.list_nodes()
@@ -808,8 +828,16 @@ async def _discover_usage(session: AsyncSession) -> dict[str, Any]:
                 int(v["vmid"]),
                 str(v.get("type")),
             )
-            for v in await adapter.list_vms()
+            for v in vms
             if not v.get("template") and v.get("node")
+        ]
+        running_vms = [
+            (f"{cluster}/{v['vmid']}", str(v["node"]), int(v["vmid"]))
+            for v in vms
+            if v.get("type") == "qemu"
+            and v.get("status") == "running"
+            and not v.get("template")
+            and v.get("node")
         ]
         # One reader per pool: a shared storage is reported by every node, and
         # its RRD is the same series whichever node answers. 8.5 projects
@@ -839,6 +867,7 @@ async def _discover_usage(session: AsyncSession) -> dict[str, Any]:
         fetched = await asyncio.gather(
             *(_fetch(stype, key, node, vmid, kind) for stype, key, _, node, vmid, kind in subjects)
         )
+        guest_memory = await _guest_memory_readings(adapter, running_vms)
     finally:
         await adapter.aclose()
 
@@ -871,9 +900,19 @@ async def _discover_usage(session: AsyncSession) -> dict[str, Any]:
             inserted += w.inserted
             updated += w.updated
         with_data += any_data
+    guest_memory_recorded = 0
+    for key, reading in guest_memory.items():
+        guest_memory_recorded += await record_guest_memory(
+            session, key, total=reading["total"], available=reading["available"]
+        )
     workloads = await _discover_workload_usage(session)
     pruned = await prune_usage(session) | await prune_history(session)
     return {
+        "guest_memory": {
+            "running_vms": len(running_vms),
+            "read": len(guest_memory),
+            "recorded": guest_memory_recorded,
+        },
         "subjects": len(subjects) + workloads.get("subjects", 0),
         "with_data": with_data + workloads.get("subjects", 0),
         "samples": {"inserted": inserted, "updated": updated},

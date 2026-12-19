@@ -696,7 +696,7 @@ Phases 12 and 13 left pieces built on one side only: findings with a builder and
 | # | Slice | Delivers |
 |---|---|---|
 | 14.1 | **Findings that had no caller** | `helper discover network` opens `tls-cert-expiring` from the certificates it fingerprints, resolving only for the hosts and ports that scan looked at. `discover versions` reads the openmediavault release (and RouterOS, when the support table has dates for it) into `appliance-eol`. `discover proxmox` opens `guest-stopped` for a guest whose Proxmox config says start-at-boot and which is stopped, and `guest-restart-pending` for a running VM with a pending CPU or memory change, so the `guest-start` playbook has findings to draft from. |
-| 14.2 | **Guest-agent memory for VMs** | A read of the QEMU guest agent's in-guest memory during `discover usage`, recorded as `guest_agent_memory` on the VM's usage sample, so `plan rightsize` can propose `mem-grow` for a VM whose guest is starved rather than only for LXCs. |
+| 14.2 | **Guest-agent memory for VMs** | A read of the QEMU guest agent's in-guest memory during `discover usage`, recorded on the VM's hourly usage sample, so `plan rightsize` can propose `mem-grow` for a VM whose guest is starved rather than only for LXCs. |
 | 14.3 | **Playbook-drafted maintenance runs** | The `pve-updates` and `talos-eol` playbooks draft the `MaintenanceRun` itself, for the operator to approve once, instead of naming the command to type; a maintenance command for a Kubernetes-only upgrade. |
 | 14.4 | **Parity and hygiene** | Restore-drill recording through MCP; issue #77 closed; stale backlog boxes reconciled with the code; print-warden source validated live. |
 

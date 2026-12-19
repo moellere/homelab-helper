@@ -108,7 +108,7 @@ async def plan_maintenance_run(
 @server.tool()
 async def plan_talos_maintenance_run(
     control_plane: str,
-    version: str,
+    version: str | None = None,
     kubernetes: str | None = None,
     talosconfig: str | None = None,
 ) -> dict[str, Any]:
@@ -116,6 +116,7 @@ async def plan_talos_maintenance_run(
     `talos-upgrade` per member read through `control_plane` — control planes
     first, then workers, members already on `version` (a tag like "v1.14.2")
     skipped — and, with `kubernetes` (like "1.37.2"), a closing `k8s-upgrade`.
+    With `kubernetes` and no `version` the run is the Kubernetes upgrade alone.
     Between steps the run requires `talosctl health` to pass. Harness-DB write
     only; nothing executes."""
     engine = make_engine(database_url())

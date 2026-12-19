@@ -31,6 +31,7 @@ import typer
 from rich.markup import escape
 
 from homelab_helper.adapters import factories
+from homelab_helper.adapters.talos import TalosAdapter
 from homelab_helper.cli._console import RedactingConsole
 from homelab_helper.config import config_status, database_url
 from homelab_helper.db.session import (
@@ -47,6 +48,7 @@ from homelab_helper.engine.approval import (
 from homelab_helper.engine.digest import build_digest, record_digest, render_notification
 from homelab_helper.engine.discoverers import DISCOVERERS, run_discovery
 from homelab_helper.engine.listener import Adapters, ask_pending, listener_lock
+from homelab_helper.engine.maintenance import draft_run_for_finding, withdraw_resolved_runs
 from homelab_helper.engine.notify import notifier_from_env, send_digest
 from homelab_helper.engine.playbooks import run_playbooks
 from homelab_helper.engine.schedule import (
@@ -62,7 +64,11 @@ from homelab_helper.engine.schedule import (
 from homelab_helper.secrets import redact
 
 if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from homelab_helper.db.models import ReconciliationFinding
     from homelab_helper.engine.executor import ActionManifest
+    from homelab_helper.engine.playbooks import MaintenancePlan, PlannedRun
 
 daemon_app = typer.Typer(
     name="daemon",
@@ -135,13 +141,26 @@ async def run_discovery_pass(
     return out
 
 
-async def run_playbook_pass() -> dict[str, Any]:
+async def _plan_run(
+    session: AsyncSession, plan: MaintenancePlan, finding: ReconciliationFinding
+) -> PlannedRun:
+    return await draft_run_for_finding(
+        session, plan, finding, proxmox=factories.proxmox, talos=TalosAdapter
+    )
+
+
+async def run_playbook_pass(*, maintenance_runs: bool = True) -> dict[str, Any]:
     engine = make_engine(database_url())
     try:
         async with session_scope(make_sessionmaker(engine)) as session:
-            r = await run_playbooks(session)
+            runs_withdrawn = await withdraw_resolved_runs(session) if maintenance_runs else []
+            r = await run_playbooks(session, planner=_plan_run if maintenance_runs else None)
             return {
                 "drafted": r.drafted,
+                "drafted_runs": r.drafted_runs,
+                "runs_not_planned": r.runs_not_planned,
+                "runs_deferred": len(r.runs_deferred),
+                "runs_withdrawn": runs_withdrawn,
                 "skipped_pending": len(r.skipped_live),
                 "skipped_cooldown": len(r.skipped_cooldown),
                 "skipped_young": len(r.skipped_young),
@@ -305,6 +324,12 @@ def daemon_run(
     listen_every: int = typer.Option(1, "--listen-every", help="Minutes between listener passes."),
     ask: bool = typer.Option(True, "--ask/--no-ask", help="Run the approval listener."),
     playbooks: bool = typer.Option(True, "--playbooks/--no-playbooks", help="Run the playbooks."),
+    maintenance_runs: bool = typer.Option(
+        True,
+        "--maintenance-runs/--no-maintenance-runs",
+        help="Let a node-update or Talos playbook draft the whole maintenance run, "
+        "not only its one step.",
+    ),
     digest: bool = typer.Option(
         False, "--digest/--no-digest", help="Deliver the weekly digest when one is due."
     ),
@@ -343,7 +368,7 @@ def daemon_run(
             if job == "discovery":
                 result = await run_discovery_pass(source_list, schedule_path)
             elif job == "playbooks":
-                result = await run_playbook_pass()
+                result = await run_playbook_pass(maintenance_runs=maintenance_runs)
             elif job == "listen":
                 result = await run_listen_pass()
             elif job == "digest":

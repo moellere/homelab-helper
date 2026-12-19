@@ -14,6 +14,7 @@ from homelab_helper.db.models import (
     Host,
 )
 from homelab_helper.db.session import make_engine, make_sessionmaker, session_scope
+from homelab_helper.engine.backups import record_restore_drill as _record_restore_drill
 from homelab_helper.engine.discoverers import run_discovery as _run_discovery
 from homelab_helper.engine.host_probe import HostProbeRequest, UnknownProbeError
 from homelab_helper.engine.host_probe import probe_host as _probe_host
@@ -50,6 +51,30 @@ async def run_discovery(source: str) -> dict[str, Any]:
     Reads the live source (credentials from HOMELAB_HELPER_* env vars); never
     writes to the infrastructure itself."""
     return await _run_discovery(source)
+
+
+@server.tool()
+async def record_restore_drill(target: str, notes: str) -> dict[str, Any]:
+    """Record that a restore from backup was tried and worked (Phase 13.1), as
+    `helper discover restore-drill` does. `target` is a guest id as the backup
+    findings name it, or a declared backup target. `notes` is required: what was
+    restored, where to, and how it was checked. Call this only after a restore
+    was actually performed and verified; the record resolves the target's open
+    `backup-verify` finding and is kept with `recorded_by: agent:mcp` so an
+    agent's attestation is never mistaken for the operator's. Harness-DB write
+    only."""
+    if not target.strip():
+        return {"error": "target is required"}
+    if not notes.strip():
+        return {"error": "notes are required: what was restored, where to, and how it was checked"}
+    engine = make_engine(database_url())
+    try:
+        async with session_scope(make_sessionmaker(engine)) as session:
+            return await _record_restore_drill(
+                session, target, notes=notes.strip(), recorded_by="agent:mcp"
+            )
+    finally:
+        await engine.dispose()
 
 
 @server.tool()

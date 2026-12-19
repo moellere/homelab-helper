@@ -552,6 +552,9 @@ shape — see the asymmetric fixture under P4-AC2.
 | P13-AC3 daemon cadences, new playbooks | not exercised | The pass that opens the `guest-start` playbook's findings arrived in Phase 14.1 (row below), and no Talos or Kubernetes release was near end of life for `cluster-upgrade`. |
 | P13-AC4 NetBox deep sync, secret references | not exercised | `op://` and `vault://` need their CLIs, which this lab does not use. The NetBox sync was removed pending an ownership marker. |
 | P14-AC1 findings that had no caller | partial, 12/19/2026, reads only | Against the live adapters with no database write: the guest-state pass evaluated 20 of 21 guests (one template) and found none stopped or awaiting a restart; the NAS reported openmediavault 8, in support, so `appliance-eol` was observed with no issue. Not yet seen: a real certificate inside its warning window, and a start-at-boot guest observed stopped. |
+| P14-AC2 guest-agent memory | partial, 12/19/2026, reads only | Every running VM (8 of 8) answered the `/proc/meminfo` read through its guest agent, Talos nodes included. One node the hypervisor showed 96% full was 71% in use by its own kernel's count. A `mem-grow` verdict needs a week of hourly readings. |
+| P14-AC3 playbook-drafted maintenance run | ⏳ waits on updates | Needs a node with packages pending. |
+| P14-AC4 restore drill over MCP, print-warden | ✅ 12/19/2026, reads only | The print-warden source read a live warden (status api 1) into a scratch database and opened the two findings it should: a Klipper shutdown with its classified cause, and an available update. The MCP restore drill is covered by tests only. |
 
 Open as of 10/12/2026:
 

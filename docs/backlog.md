@@ -42,7 +42,7 @@ The rest of Phase 1, and all of Phase 6, is below.
 
 ### P0 — critical path
 
-- [ ] **Reconciler** (`engine/reconciler.py`) — the keystone; everything below leans on it.
+- [x] **Reconciler** (`engine/reconciler.py`) — the keystone; everything below leans on it.
   - [x] Plug-rule architecture (`HostProjectionRule` registry) — extensible by appending entries; future probes don't change the reconciler core
   - [x] `host.identity.*` slice → `Host.capabilities` projection + freshness markers (`discovery_last_run`, `last_verified`)
   - [x] `last_verified` moves only when the run reached the host: a refused login, or a login where every probe failed, still replays stored observations but keeps the last real sighting
@@ -71,7 +71,7 @@ The rest of Phase 1, and all of Phase 6, is below.
     rows into NetBox and writes `netbox_cluster_id`/`netbox_vm_id` back, so
     re-syncs match by id (rename-safe). Completes the Proxmox→harness→NetBox
     round-trip. `--dry-run` previews + rolls back.
-  - [ ] Interfaces / IPs / VLANs / Prefixes / Services CRUD
+  - [ ] (Phase 15) Interfaces / IPs / VLANs / Prefixes / Services CRUD
   - [x] **InventoryItem CRUD + reconciler write path**: list / create / update / delete via `/api/dcim/inventory-items/`; `sync_inventory_items(device_id, placements)` diffs against existing `discovered=True` items (slot label = diff key) and applies create/update/delete. `helper netbox sync-host` now runs both passes by default (`--skip-fields` / `--skip-inventory` for either alone). Human-edited InventoryItems are invisible to the sync because the list query passes `discovered=true` — sync never reaps an operator's hand-entered row.
   - [x] `NETBOX_DIVERGENCE` finding on hand-edit conflict (skip write, never
     overwrite) — three-way merge in the VM sync: a per-VM `netbox_baseline`
@@ -83,7 +83,7 @@ The rest of Phase 1, and all of Phase 6, is below.
 - [x] **AssertionEngine** (`engine/assertions.py`, one-shot mode) — verifier dispatch (`OBSERVATION_PREDICATE` fully wired; `SSH_COMMAND`/`HTTP_CHECK`/`API_QUERY`/`FILE_HASH` SKIP with a clear reason until their adapter slices land), `AssertionRun` rows persisted, `CONFIG_DRIFT` finding lifecycle on FAIL (deterministic fingerprint dedup, reopen-on-recurrence) and auto-resolve on PASS. CLI: `helper assert list|show|run` with `--name` / `--all` / `--include-disabled`, non-zero exit on FAIL/ERROR for CI gating.
 - [x] **Seed assertion library** (`engine/assertion_library.py` + `fixtures/assertion-library-starter.yaml`) — YAML schema (v1) + idempotent upsert-by-name loader; `helper assert load <path> [--dry-run]` verb. Starter pack ships 14 generic assertions across four categories (probe coverage, sane baselines, architecture/capability, network basics) that exercise the OBSERVATION_PREDICATE verifier against keys the existing probes produce. Hostname references resolve to Host UUIDs at load time; missing hosts skip with a clear reason rather than erroring (tolerant by design — land the library, discover hosts, re-load). _Combined with the reconciler's INVENTORY_GAP findings, `helper audit` now reports the day-one finding corpus once a fleet is seeded — partial AC3._
 - [x] **Network probes** — `network.subnet-scan` (asyncio TCP connect-scan against a configurable port panel, bounded concurrency, no nmap/no raw sockets) and `network.fingerprint` (SSH banner + HTTP `Server` header + port heuristic; identifies Proxmox VE, Cockpit, K8s API). Probes wired through the existing SDK + entry-points. _Unblocks AC1. NetBox push still pending the adapter slice._
-- [ ] **CLI verbs**:
+- [x] **CLI verbs**:
   - [x] `helper discover network <cidr> [--ports a,b,c] [--timeout SECS] [--concurrency N] [--no-fingerprint]` — runs subnet-scan, fingerprints each discovered host on its observed open ports, prints the result table. Persists observations through the existing ProbeRunner.
   - [x] `helper audit` — high-level roll-up (inventory counts, severity × status crosstab, top-N open findings) — AC3 read-side
   - [x] `helper findings list|show|ack|resolve|suppress` — fingerprint-prefix matching everywhere; status/severity/kind/host filters on list
@@ -513,12 +513,12 @@ The rest of Phase 1, and all of Phase 6, is below.
 
 ### Known gaps (found during validation)
 
-- [ ] **Planners have no "is a hypervisor" notion** (P5-AC5, 10/03/2026): `plan surplus`
+- [x] **Planners have no "is a hypervisor" notion** (P5-AC5, 10/03/2026): `plan surplus`
   calls nas01's RAM surplus although it is a NAS running Docker; `plan rebalance`
   had the mirror defect (fixed in #51 via cluster membership). Surplus should skip
-  hosts that are nodes of no cluster, or carry a role.
-- [ ] **Runbook text assumes the day-one 1 GbE / 2.5 GbE asymmetry** (P4-AC2, P5-AC4):
-  the fleet is symmetric now; the criteria are marked n/a with a note.
+  hosts that are nodes of no cluster, or carry a role. Fixed in 9.2: `engine/cluster_nodes.py` is the one rule and surplus reads it.
+- [x] **Runbook text assumes the day-one 1 GbE / 2.5 GbE asymmetry** (P4-AC2, P5-AC4):
+  the fleet is symmetric now; the criteria are marked n/a with a note. Closed by 9.1: the bundled `asymmetric` lab exercises both criteria through the real CLI.
 
 - [x] **P5-AC3 on the live fleet (10/03/2026)** produced no migrations-only plan, then
   — after the first fix — plans that migrated Proxmox guests onto a NAS, arm64 Pis and
@@ -592,7 +592,7 @@ The rest of Phase 1, and all of Phase 6, is below.
   - [x] `uv run mypy src` — fixed the two pre-existing `_resolve_host` errors as part of this slice so the gate is genuine, not vacuous
   - [x] `uv run pytest -q`
   - [ ] `uv run pre-commit run --all-files` (deferred — explicit ruff+mypy+pytest steps overlap, add only if a contributor lands the hooks-locally workflow)
-- [ ] Decide on Python version matrix for CI — at minimum the `.python-version` pin (3.12); consider also testing on 3.13 once it stabilises in upstream deps
+- [x] Decide on Python version matrix for CI — at minimum the `.python-version` pin (3.12); consider also testing on 3.13 once it stabilises in upstream deps Done in 9.4: CI runs 3.12 and 3.13.
 
 ---
 
@@ -744,7 +744,7 @@ from the same review are done:
 - [x] Item 4 — `engine/manifest.py` (pydantic authoring schema, agreement test with `parse_manifest`) + `tests/test_write_isolation.py` (Proxmox writes reachable only via executor/rollback). Dispatch registry and the SSH restart cell stay open until a second write adapter / a rollback strategy exists
 - [x] Item 5 — MCP `propose_action` / `list_proposals` / `get_proposal` (draft-only; provenance clamp dropped — the gate is cell trust, per the executor's tests)
 - [x] Item 6 — secret references (`secrets.py`: `env:` / `file:` incl. age + sops / `keyring:`), `helper config` reports the scheme, MCP error strings redacted
-- [ ] Item 6 follow-up — move `Host.credentials_ref` (`ssh:<user>:<path>`) onto references; `op://` / `vault://` schemes; redact CLI-printed adapter errors
+- [x] Item 6 follow-up — move `Host.credentials_ref` (`ssh:<user>:<path>`) onto references; `op://` / `vault://` schemes; redact CLI-printed adapter errors Done in 13.4.
 
 ---
 
@@ -840,10 +840,10 @@ is who may *trigger*, and how much of the lab has an executor-gated write path.
   help); a 15-min `min_age` debounce + withdrawal of pending drafts whose finding resolved
   (app-of-apps blipped OutOfSync and Argo's own automated sync fixed it inside 3 min —
   the phone should never have been asked).
-- [ ] More playbooks as findings grow identities: guest expected-on but stopped
-  (needs an expected-state model for VMs), stray DNS → `dns-record`.
-- [ ] Probe-level schedules and assertion cadences inside the daemon (the rest
-  of the Phase-2 spec).
+- [ ] More playbooks as findings grow identities: stray DNS → `dns-record`. (A guest
+  expected on but stopped landed as `guest-start`, with its findings in 14.1.)
+- [x] Probe-level schedules and assertion cadences inside the daemon (the rest
+  of the Phase-2 spec). Done in 9.6 and 13.3.
 
 ### Slice 4 — tell me afterwards (landed)
 
@@ -901,14 +901,14 @@ See `roadmap.md` Phase 8. Slices land in this order.
 
 - [x] 8.1 Version currency — `engine/versions.py`, `helper discover versions`, `run_discovery("versions")`: `version-drift` findings for Proxmox package lag (node's cached apt list, Debian/Proxmox split, pve-manager called out) and mixed cluster versions, OS end of life from `data/os-eol.yaml`, kubelet/Talos skew, Home Assistant `update.*` pending (platform MEDIUM, devices LOW). Categories resolve only when observed (invariant 1). First live run 10/05/2026: pve1–3 on 9.2.11 with 120–123 pending, pve0 on 9.2.20, 7 HA updates.
   - [x] Ceph (10/09/2026): `ceph-eol` from `/cluster/ceph/metadata` against a `ceph:` section of `data/os-eol.yaml` (reef 2026-03-20, squid 2026-10-31, tentacle 2027-06-01, upstream dates), `ceph-mixed` when daemons run different versions. Prompted by the 10/09 maintenance: Squid goes EOL 10/31/2026 and only a forum thread said so.
-  - [ ] Follow-ups: Argo CD image tags vs upstream releases; Debian security-update count (needs the node's apt sources, not exposed by the API); UniFi/OMV firmware; the X1/X4 Pis now have `os_*` facts via the schedule, so their Buster/Bullseye EOL findings should appear on the next pass — verify.
+  - [ ] Follow-ups: Argo CD image tags vs upstream releases; Debian security-update count (needs the node's apt sources, not exposed by the API); UniFi firmware. (OMV landed in 14.1.)
 - [x] 8.2 Backup posture — `engine/backups.py`, `helper discover backups`, `run_discovery("backups")`: `backup-gap` findings for guests no enabled job selects, selected guests whose newest backup is older than twice the job interval (or missing), newest backup failing verification, backups retained for vmids that no longer exist, backup storage ≥ 80/90%. Shared reconcile extracted to `engine/category_findings.py` (8.1 uses it too). First live run 10/05/2026: all 23 live guests covered, fresh, verified; 1.3 TiB logical retained for deleted guests 102/107/110 (prune keeps a group's newest backups forever).
-  - [ ] Follow-ups: offsite freshness (offsite-push publishes status to the SiteB HA's MQTT — read it once HA instances are multi-site in the adapter); restore-drill results; state outside Proxmox (HA config, nas01 data) as operator-declared backup targets.
+  - [x] Follow-ups, all landed in 13.1: offsite freshness, restore-drill results, operator-declared backup targets for state outside Proxmox.
 - [x] 8.3 Usage history — `usage_sample` table (migration `a7d3e9c2b5f1`), `engine/usage.py`, `helper discover usage`, `helper usage [subject] [--days]`, MCP `usage_summary`. Hourly rollups from the RRD `month` timeframe (30-min points), daily from `year` (6-h points): mean of AVERAGE, peak of MAX. First run backfills ~30 days hourly and up to a year daily; reruns upsert; `prune_usage` keeps 45 days hourly / 730 days daily (`HOMELAB_HELPER_USAGE_HOURLY_DAYS` / `_DAILY_DAYS`). First live run 10/05/2026: 17,504 rollups for 26 subjects in 7 s.
-  - [ ] Follow-ups: K8s pod usage (metrics-server), OMV/nas01 disks, non-Proxmox hosts via probes.
+  - [x] Follow-ups, landed: K8s pod usage (11.4), filesystems on OMV and on probed non-Proxmox hosts (12.4).
 - [x] 8.4 Rightsizing & real-usage placement — `engine/rightsizing.py`, `helper plan rightsize [--days] [--persist]`, MCP `rightsizing`; `plan rebalance --basis usage` / `plan_rebalance(basis="usage")`. `rightsizing` findings (cpu-grow, cpu-shrink, mem-shrink, mem-grow for containers only, idle), each naming allocation, p95, peak, window and proposed value; < 7 days of hourly history → no verdict and no resolution (`observed_targets` added to the shared reconcile). VM memory is never grown: Proxmox's figure includes guest page cache (measured: a dev VM reported 14.6 GiB, 4 GiB used in-guest). First live run 10/06/2026: Home Assistant CPU-bound 2 → 3 cores; ESPHome builders 4 GiB → 1–2 GiB; dc01 2 → 1 core, 4 → 1.5 GiB; builder-lxc idle.
   - [x] `resize` action kind (10/06/2026): cores and/or `memory_mib` on a guest, through the executor via `set_vm_config`; refused at dispatch beyond the node's CPUs/physical memory (no write); a QEMU balloon floor above the new memory is lowered with it; QEMU without hotplug reports *pending until next stop/start*, containers apply live. Rollback: `prior-config` generalised to the keys an action changes (cpu; cores/memory/balloon). In `REVERSIBLE_ACTION_KINDS`. `rightsize` playbook drafts one resize per cpu-*/mem-* rightsizing finding (never for `idle`); rightsizing evidence now carries node/vmid/kind. MCP `propose_action(cores=, memory_mib=)`.
-  - [ ] Follow-ups: in-guest memory via the QEMU guest agent so VM memory can grow too; K8s requests vs usage; an optional restart-after-resize for VMs (today the operator restarts, or a `restart` proposal).
+  - [x] Follow-ups, landed: in-guest VM memory through the guest agent (14.2), K8s requests vs usage (12.1), a restart after a resize (`guest-restart-pending` → `guest-start`, 13.3 and 14.1).
 - [x] 8.5 Storage efficiency — `engine/storage.py`, `helper discover storage`,
   `run_discovery("storage")`, `FindingKind.STORAGE_EFFICIENCY` (no migration —
   SQLite SAEnum has no CHECK). Five categories through
@@ -980,11 +980,8 @@ See `roadmap.md` Phase 8. Slices land in this order.
     is word-level, so `plexiglass-inventory` is not Plex.
   - The pass reads stored facts only (no adapter calls), so it cannot fail for
     a source being down and both categories are always observed.
-  - [ ] Follow-ups: match on the `host.services` probe's unit names and on
-    container image names (K8s + Proxmox LXC) so presence stops depending on
-    what a guest was called; `depends_on` chains (suggest `mosquitto` when
-    `zigbee2mqtt` is present without it); accelerator kinds beyond PCI
-    display-class (Coral TPU on USB).
+  - [ ] Follow-ups: accelerator kinds beyond PCI display-class (Coral TPU on USB). (Matching on
+    unit names, container images and `depends_on` chains landed in 12.1.)
 - [x] Update orchestration — the `node-update` action kind, the first Phase-8
   write path and the first action with **no inverse at all**.
   - `KernelSSHAdapter.apt_dist_upgrade` is the only write on that adapter and
@@ -1010,12 +1007,8 @@ See `roadmap.md` Phase 8. Slices land in this order.
     proposals → `node-update` → reboot → verify → next node. Written up in
     `docs/live-validation.md`. One action = one decision = one receipt is the
     gradient's unit, and a composite action would hide which step failed.
-  - [ ] Follow-ups: a `node-reboot` action kind (today the operator reboots,
-    which is one click and keeps the hairiest failure mode — a node that does
-    not come back — outside an action whose receipt would already say
-    "succeeded"); a `maintenance_run` row to sequence drain → update → reboot
-    across a cluster with its own state, each step still gated individually;
-    `pvesh`-based update once Proxmox exposes an install endpoint.
+  - [ ] Follow-ups: a `pvesh`-based update once Proxmox exposes an install endpoint. (`node-reboot`
+    and the `maintenance_run` sequencer landed in 10.4.)
 
 ---
 
@@ -1217,9 +1210,8 @@ keeps; no model anywhere.
   rate over ≥ 14 days of history that reaches 100% within 180 days),
   `disk-aged` (spinning drive past 50 000 h, LOW). Identity is the serial, so a
   replaced drive closes the old finding; resolution is per host, like RAID.
-  - [ ] Follow-ups: per-drive temperature baselines instead of fixed lines once
-    a season of history exists; NVMe `media_errors` / `available_spare` (the
-    probe does not record them yet); a `helper host show` drive table.
+  - [ ] Follow-ups: NVMe `media_errors` / `available_spare` (the probe does not record them yet);
+    a `helper host show` drive table. (Per-drive temperature baselines landed in 13.2.)
 - [x] **10.2 Capacity trends** (10/11/2026) — `engine/capacity.py`, `helper
   discover capacity`, `run_discovery("capacity")`, `FindingKind.CAPACITY`:
   `filesystem-full` (newest sample ≥ 85%, HIGH ≥ 95%) and
@@ -1239,10 +1231,8 @@ keeps; no model anywhere.
   added (`ALTER TYPE … ADD VALUE IF NOT EXISTS`, derived from the models) — a
   Postgres database upgraded by migrations could not store eight finding kinds
   until now; a `postgres_only` test holds the live types to the enums.
-  - [ ] Follow-ups: filesystems on hosts outside Proxmox and OMV (a `df`-style
-    probe or `host.storage` FSAVAIL into usage samples); per-guest root
-    filesystems; the digest's lead as a phone notification when the soonest is
-    under 30 days.
+  - [ ] Follow-ups: per-guest root filesystems; the digest's lead as a phone notification when the
+    soonest is under 30 days. (Filesystems on other probed hosts landed in 12.4.)
 - [x] **10.3 Baselines and anomalies** (10/11/2026) — `engine/baselines.py`,
   `helper discover anomalies`, `run_discovery("anomalies")`,
   `FindingKind.ANOMALY` (migration `f4a9c3d7e2b5`, one line via
@@ -1255,9 +1245,8 @@ keeps; no model anywhere.
   after 6 hours; stale history (> 6 h) is not judged. Live calibration on the
   fleet's fat-tailed hours (HA's CPU p95 is 3.5× its median) is why the band is
   a whole-day percentile with a margin rather than an hour-of-day band.
-  - [ ] Follow-ups: hour-of-day / weekday shape once a season of history
-    exists; a per-subject "expected quiet" declaration so a nightly job's
-    silence is judged in its window only; K8s pod baselines from metrics-server.
+  - [ ] Follow-ups: K8s pod baselines from metrics-server. (Hour-of-day bands and expected
+    windows landed in 12.4.)
 - [x] **10.4 Maintenance runs** (10/12/2026) — `node-reboot` is the second
   no-inverse action kind (`KernelSSHAdapter.reboot_node`, executor dispatch
   that refuses an undrained node, issues `systemctl reboot`, waits for the API
@@ -1403,7 +1392,7 @@ See `roadmap.md` Phase 11. The Kubernetes nodes join the gradient through the
     and `update_available` (info). A kind this source does not know lands in
     `printer-health`. Like failures and maintenance, it is observed for every
     printer whose status carries `health`, and never for an older warden.
-  - [ ] Follow-ups: live validation against the operator's warden.
+  - [x] Follow-ups: live validation against the operator's warden (12/19/2026, see Phase 14.4).
 - [x] **JetKVM source** (10/23/2026) — `adapters/jetkvm.py` reads a JetKVM:
   the open `GET /device/status`, `GET /device` after a local-password login,
   and `console_snapshot()`, one PNG frame taken as a receive-only WebRTC viewer
@@ -1469,7 +1458,7 @@ See `roadmap.md` Phase 13. Closes the operational follow-ups across off-site/non
 - [x] **13.1 Off-site & multi-target backup posture + restore drills**
   - [x] Correlate Home Assistant off-site replication / backup sensors (`backup-offsite-stale`) and operator-declared non-Proxmox backup targets (`HOMELAB_HELPER_BACKUP_TARGETS` → `backup-target-stale` / `backup-target-uncovered`) in `engine/backups.py` and `engine/discoverers.py`
   - [x] Record auditable restore-drill verifications (`helper discover restore-drill`) that clear `backup-verify` findings
-  - [ ] The same through MCP
+  - [x] The same through MCP (Phase 14.4)
 - [x] **13.2 GPU & TLS probe depth + image/firmware currency**
   - [x] Extend `probes/host/gpu.py` and `engine/reconciler.py` with bound driver, VRAM size, and active compute status; use VRAM and busy state in `engine/placement.py` and `engine/suggestions.py`
   - [x] Extract TLS certificate subject, SANs, issuer, and expiry days on HTTPS ports in `probes/network/fingerprint.py`
@@ -1505,7 +1494,11 @@ See `roadmap.md` Phase 14. Wires the pieces Phases 12 and 13 left built on one s
   - [x] `helper maintenance plan-talos <cp> --kubernetes X` without `--to` plans the Kubernetes upgrade alone (MCP `plan_talos_maintenance_run`: `version` is now optional)
   - [ ] A notification that a run was drafted, and approving a whole run from the phone. Today the run shows in `maintenance list` and on the finding
   - [ ] Live: waits on a node with updates pending
-- [ ] **14.4 Parity and hygiene**: restore drill through MCP; close #77; reconcile stale boxes in this file; print-warden live validation
+- [x] **14.4 Parity and hygiene**
+  - [x] MCP `record_restore_drill(target, notes)`: notes are required, and the record carries `recorded_by` (`agent:mcp` over MCP, the operator's identity from the CLI) so an agent's attestation is never mistaken for the operator's
+  - [x] Issue #77 closed: RAID lineage landed in 12.2
+  - [x] Stale boxes in this file reconciled with the code (the reconciler and CLI-verb parents, the planner and runbook gaps, the CI matrix, secret references, daemon cadences, and the follow-up lines whose items had since landed)
+  - [x] print-warden source validated live 12/19/2026, reads only, into a scratch database: status api 1 from warden 0.26, two printers, and the two findings it should open (a Klipper shutdown with its classified cause, and an available update)
 
 ## Phase 15 — NetBox Deep Sync
 

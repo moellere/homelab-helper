@@ -43,6 +43,7 @@ from homelab_helper.mcp_server.discovery import (
     probe_host,
     probe_talos,
     probe_target_refusal,
+    record_restore_drill,
     run_discovery,
     usage_summary,
 )
@@ -138,6 +139,7 @@ __all__ = [
     "propose_talos_upgrade",
     "propose_workload_action",
     "recommend_placement",
+    "record_restore_drill",
     "resolve_finding",
     "retire_host",
     "rightsizing",

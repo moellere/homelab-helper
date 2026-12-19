@@ -91,6 +91,7 @@ EXPECTED_TOOLS = {
     "audit_summary",
     "diagram",
     "run_discovery",
+    "record_restore_drill",
     "rightsizing",
     "usage_summary",
     "config_status",
@@ -993,3 +994,53 @@ def test_the_safety_checks_read_every_tool_module() -> None:
     source = _server_source()
     for marker in ("async def execute_proposal", "async def trust_status", "async def list_hosts"):
         assert marker in source
+
+
+async def test_record_restore_drill_needs_notes_and_marks_the_agent(seeded_db: str) -> None:
+    from datetime import UTC, datetime
+
+    from homelab_helper.db.enums import FindingKind, FindingStatus
+    from homelab_helper.db.models import Observation, ReconciliationFinding
+    from homelab_helper.engine.backups import RESTORE_DRILL_KEY
+    from homelab_helper.mcp_server import record_restore_drill
+
+    now = datetime.now(UTC)
+    engine = make_engine(seeded_db)
+    try:
+        async with session_scope(make_sessionmaker(engine)) as session:
+            session.add(
+                ReconciliationFinding(
+                    kind=FindingKind.BACKUP_GAP,
+                    severity="medium",
+                    fingerprint="verify-103",
+                    title="103 has never been restored",
+                    description="",
+                    affected=[{"target_type": "guest", "target_id": "103"}],
+                    evidence_refs=[{"type": "category", "category": "backup-verify"}],
+                    status=FindingStatus.OPEN,
+                    first_seen=now,
+                    last_seen=now,
+                )
+            )
+        assert "notes are required" in (await record_restore_drill("103", "  "))["error"]
+        assert "target is required" in (await record_restore_drill(" ", "x"))["error"]
+        out = await record_restore_drill("103", "restored to a scratch VM; it booted")
+        assert out["resolved_findings"] == ["verify-103"]
+        assert out["recorded_by"] == "agent:mcp"
+        async with make_sessionmaker(engine)() as session:
+            obs = (
+                await session.execute(
+                    select(Observation).where(Observation.key == RESTORE_DRILL_KEY)
+                )
+            ).scalar_one()
+            finding = (
+                await session.execute(
+                    select(ReconciliationFinding).where(
+                        ReconciliationFinding.fingerprint == "verify-103"
+                    )
+                )
+            ).scalar_one()
+        assert obs.value["recorded_by"] == "agent:mcp"
+        assert finding.status is FindingStatus.RESOLVED
+    finally:
+        await engine.dispose()

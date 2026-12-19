@@ -461,6 +461,7 @@ async def record_restore_drill(
     *,
     verified_at: datetime | None = None,
     notes: str | None = None,
+    recorded_by: str = "operator",
 ) -> dict[str, Any]:
     """Record an auditable restore-drill verification and resolve any open ``backup-verify`` finding for ``target_id``."""
     moment = verified_at or datetime.now(UTC)
@@ -477,7 +478,7 @@ async def record_restore_drill(
         ended_at=moment,
         success=True,
         observation_count=1,
-        triggered_by="manual",
+        triggered_by=recorded_by[:64],
     )
     session.add(run)
     await session.flush()
@@ -490,6 +491,7 @@ async def record_restore_drill(
             "target_id": tid,
             "verified_at": moment.isoformat(),
             "notes": notes,
+            "recorded_by": recorded_by,
         },
         confidence=Confidence.VERIFIED,
         recorded_at=moment,
@@ -516,6 +518,7 @@ async def record_restore_drill(
         "target_id": tid,
         "verified_at": moment.isoformat(),
         "notes": notes,
+        "recorded_by": recorded_by,
         "resolved_findings": resolved,
     }
 

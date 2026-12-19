@@ -83,6 +83,7 @@ from homelab_helper.engine.stray_export import (
 )
 from homelab_helper.engine.talos_probe import TalosProbeRequest, probe_talos, select_talos_probes
 from homelab_helper.engine.tls_findings import reconcile_tls_expiry
+from homelab_helper.engine.trust import operator_identity
 from homelab_helper.engine.virt_reconcile import (
     annotate_guest_storage,
     reconcile_proxmox_cluster,
@@ -1553,7 +1554,9 @@ def discover_restore_drill(
         engine = make_engine(_database_url())
         try:
             async with session_scope(make_sessionmaker(engine)) as session:
-                result = await record_restore_drill(session, target, notes=notes or None)
+                result = await record_restore_drill(
+                    session, target, notes=notes or None, recorded_by=operator_identity()
+                )
         finally:
             await engine.dispose()
         console.print(

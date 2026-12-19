@@ -9,6 +9,7 @@ signed-in person can also answer a waiting action from the page.
 helper serve                          # http://127.0.0.1:8710/
 helper serve --host 0.0.0.0 --port 8710
 helper serve --approvals              # adds Approve and Deny; needs sign-in
+helper serve --chat                   # adds a page for asking about the lab; needs sign-in
 ```
 
 It is the [status endpoint](status-endpoint.md)'s process with pages added, so
@@ -116,10 +117,34 @@ configured.
 The form is accepted only from a signed-in session, with the token that
 session's page carried, and from the pages' own origin (`PUBLIC_URL`).
 
+## Asking about the lab
+
+`helper serve --chat` adds an "Ask" page: the same grounded chat as
+`helper chat`, behind the sign-in above (the command refuses to start without
+it, because a question spends your model budget and, depending on your privacy
+policy, sends the inventory to a cloud model).
+
+A question goes to the LLM you configured for the CLI, under the same
+`HOMELAB_HELPER_LLM_PRIVACY` policy, with the reconciled inventory as its
+grounding. Under each answer the page names the model that gave it and whether
+it was local or cloud. A fingerprint the model cites becomes a link when a
+finding with that fingerprint exists, so you can check the claim against the
+row; one that links nowhere was not found.
+
+What it does not do:
+
+- The model has no tools. It cannot draft a proposal, answer an approval or
+  look at the lab; it reads what discovery last recorded.
+- Nothing is saved. A conversation (the last 12 exchanges) lives in the
+  server's memory, per signed-in person, and is gone on restart. "Start a new
+  conversation" drops it sooner.
+- With no model configured or reachable, the page says which backends were
+  tried and why none answered.
+
 ## What the pages cannot do
 
-Without `--approvals` there is no button: every route is a `GET`, and a test
-holds the app to that. With it there is exactly one route that is not, and it
-only records an answer. Either way no route acknowledges a finding, starts a
+Without `--approvals` or `--chat` there is no button: every route is a `GET`,
+and a test holds the app to that. Each flag adds exactly one route that is not:
+one records an answer, the other returns text. Either way no route acknowledges a finding, starts a
 run, or grants, elevates or overrides anything on the trust gradient, and the
 web process never imports the executor.

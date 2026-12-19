@@ -29,7 +29,7 @@ import secrets
 import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import httpx
 from fastapi import HTTPException, Request
@@ -47,6 +47,7 @@ PREFIX = "HOMELAB_HELPER_WEB_OIDC_"
 SESSION_COOKIE = "helper_session"
 LOGIN_COOKIE = "helper_login"
 SESSION_S = 8 * 3600
+MAX_FORM_BYTES = 16384
 LOGIN_S = 600
 CALLBACK_PATH = "/oidc/callback"
 _MIN_SECRET = 32
@@ -126,6 +127,11 @@ class Session:
     subject: str
     name: str
     expires_at: int
+
+
+def _origin(url: str) -> str:
+    scheme, _, rest = url.partition("://")
+    return f"{scheme}://{rest.split('/', 1)[0]}".lower()
 
 
 def _b64(raw: bytes) -> str:
@@ -214,6 +220,25 @@ class BrowserLogin:
     def form_token_ok(self, who: Session, value: str | None) -> bool:
         data = self._signer.open("form", value)
         return data is not None and hmac.compare_digest(str(data.get("sub")), who.subject)
+
+    async def posted_form(self, request: Request) -> tuple[Session, dict[str, str]]:
+        """The fields of a form post, once it is shown to come from a signed-in page of ours.
+
+        Refused unless there is a session, the post comes from this site's own
+        origin, and it carries the form token that session's page was given.
+        """
+        who = self.session(request)
+        if who is None:
+            raise HTTPException(status_code=401, detail="sign in first")
+        if _origin(request.headers.get("origin", "")) != _origin(self.cfg.public_url):
+            raise HTTPException(status_code=403, detail="posted from another site")
+        raw = await request.body()
+        if len(raw) > MAX_FORM_BYTES:
+            raise HTTPException(status_code=413, detail="form too large")
+        form = {k: v[-1] for k, v in parse_qs(raw.decode("utf-8", "replace")).items()}
+        if not self.form_token_ok(who, form.get("token")):
+            raise HTTPException(status_code=403, detail="form expired; reload the page")
+        return who, form
 
     def _cookie(self, response: Response, name: str, value: str, max_age: int) -> None:
         response.set_cookie(

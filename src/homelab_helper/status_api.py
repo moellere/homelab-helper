@@ -55,6 +55,7 @@ def build_app(
     ui: bool = False,
     login: BrowserLogin | None = None,
     approvals: bool = False,
+    chat: bool = False,
 ) -> FastAPI:
     """The ASGI app. ``token`` and ``url`` default to the environment at call time.
 
@@ -63,6 +64,8 @@ def build_app(
     pages behind a browser sign-in instead of the token; ``/status`` keeps it.
     ``approvals`` adds Approve and Deny to the pages, and needs that sign-in:
     an answer is recorded under a person's name, never a shared token's.
+    ``chat`` adds the ask-the-lab page, also behind that sign-in: a question
+    spends the operator's model budget and may send the inventory off the host.
     """
     required = token if token is not None else secret_from_env(TOKEN_VAR)
     db_url = url or database_url()
@@ -115,35 +118,44 @@ def build_app(
 
         cfg = None if login is not None else WebOidcConfig.from_env()
         signin = login or (BrowserLogin(cfg) if cfg is not None else None)
-        if approvals and signin is None:
+        wanted = [n for n, on in (("--approvals", approvals), ("--chat", chat)) if on]
+        if wanted and signin is None:
             raise WebAuthConfigError(
-                "approving from the pages needs browser sign-in: set HOMELAB_HELPER_WEB_OIDC_*"
+                f"{' and '.join(wanted)} need browser sign-in: set HOMELAB_HELPER_WEB_OIDC_*"
             )
-        if signin is not None:
-            mount_signin(app, signin)
-            if approvals:
-                from homelab_helper.web_approve import mount_approvals  # noqa: PLC0415
-
-                mount_ui(
-                    app,
-                    sessionmaker,
-                    signin.require,
-                    lambda request: signin.form_token(signin.require(request)),
-                )
-                mount_approvals(app, sessionmaker, signin)
-            else:
-                mount_ui(app, sessionmaker, signin.require)
-        else:
+        if signin is None:
             mount_ui(app, sessionmaker, guard)
+            return app
+        nav = (("/chat", "Ask"),) if chat else ()
+        mount_signin(app, signin)
+        mount_ui(
+            app,
+            sessionmaker,
+            signin.require,
+            (lambda request: signin.form_token(signin.require(request))) if approvals else None,
+            nav,
+        )
+        if approvals:
+            from homelab_helper.web_approve import mount_approvals  # noqa: PLC0415
+
+            mount_approvals(app, sessionmaker, signin)
+        if chat:
+            from homelab_helper.web_chat import mount_chat  # noqa: PLC0415 - loads the LLM router
+
+            mount_chat(app, sessionmaker, signin, nav=nav)
 
     return app
 
 
-def serve(host: str, port: int, *, ui: bool = False, approvals: bool = False) -> None:
+def serve(
+    host: str, port: int, *, ui: bool = False, approvals: bool = False, chat: bool = False
+) -> None:
     """Run the endpoint under uvicorn (blocking)."""
     import uvicorn  # noqa: PLC0415 - the server stack only loads when serving
 
-    uvicorn.run(build_app(ui=ui, approvals=approvals), host=host, port=port, log_level="info")
+    uvicorn.run(
+        build_app(ui=ui, approvals=approvals, chat=chat), host=host, port=port, log_level="info"
+    )
 
 
 __all__ = ["TOKEN_VAR", "build_app", "serve"]

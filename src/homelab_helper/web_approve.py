@@ -17,7 +17,6 @@ from __future__ import annotations
 import uuid  # noqa: TC003 - FastAPI resolves the route annotation at runtime
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
-from urllib.parse import parse_qs
 
 from fastapi import HTTPException, Request
 from fastapi.responses import RedirectResponse, Response
@@ -32,33 +31,15 @@ if TYPE_CHECKING:
 
     from homelab_helper.web_auth import BrowserLogin
 
-MAX_FORM_BYTES = 4096
 ANSWERS = {"approve": True, "deny": False}
-
-
-def _origin(url: str) -> str:
-    scheme, _, rest = url.partition("://")
-    return f"{scheme}://{rest.split('/', 1)[0]}".lower()
 
 
 def mount_approvals(
     app: FastAPI, sessionmaker: async_sessionmaker[AsyncSession], login: BrowserLogin
 ) -> None:
-    site = _origin(login.cfg.public_url)
-
     @app.post("/approvals/{proposal_id}/answer")
     async def answer(proposal_id: uuid.UUID, request: Request) -> Response:
-        who = login.session(request)
-        if who is None:
-            raise HTTPException(status_code=401, detail="sign in first")
-        if _origin(request.headers.get("origin", "")) != site:
-            raise HTTPException(status_code=403, detail="posted from another site")
-        raw = await request.body()
-        if len(raw) > MAX_FORM_BYTES:
-            raise HTTPException(status_code=413, detail="form too large")
-        form = {k: v[-1] for k, v in parse_qs(raw.decode("utf-8", "replace")).items()}
-        if not login.form_token_ok(who, form.get("token")):
-            raise HTTPException(status_code=403, detail="form expired; reload the page")
+        who, form = await login.posted_form(request)
         if form.get("answer") not in ANSWERS:
             raise HTTPException(status_code=400, detail="answer must be approve or deny")
         async with sessionmaker() as session:

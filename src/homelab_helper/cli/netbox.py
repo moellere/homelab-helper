@@ -1,12 +1,15 @@
 """``helper netbox ...`` subcommands — bridge into a live NetBox instance.
 
 Reads credentials from the environment (``HOMELAB_HELPER_NETBOX_URL`` and
-``HOMELAB_HELPER_NETBOX_TOKEN``). Three verbs today:
+``HOMELAB_HELPER_NETBOX_TOKEN``). The verbs:
 
 - ``health``       — ping NetBox, print version + plugin list.
-- ``bootstrap``    — idempotently create the harness's custom fields.
+- ``bootstrap``    — idempotently create the harness's custom fields and its
+                     ownership tag.
 - ``sync-host``    — push one harness Host row's CF values onto the matching
                      NetBox Device.
+- ``sync-cluster`` — upsert a cluster's guests.
+- ``sync-network`` — a host's interfaces and addresses, as harness-owned objects.
 """
 
 from __future__ import annotations
@@ -32,10 +35,19 @@ from homelab_helper.adapters.netbox import (
     PartPlacement,
     SyncInventoryResult,
 )
+from homelab_helper.adapters.netbox_owned import (
+    OWNER_TAG_SLUG,
+    NetworkSyncResult,
+    OwnedSync,
+    OwnedSyncResult,
+    OwnerTagMissingError,
+    sync_device_network,
+)
 from homelab_helper.config import database_url as _database_url
 from homelab_helper.db.models import Cluster, Host, PhysicalPart, Placement
 from homelab_helper.db.session import make_engine, make_sessionmaker
 from homelab_helper.engine.netbox_vm_sync import sync_cluster_to_netbox
+from homelab_helper.engine.reconciler import latest_host_observation
 
 netbox_app = typer.Typer(
     name="netbox",
@@ -89,7 +101,8 @@ def netbox_bootstrap(
     """Ensure the harness's custom fields exist on the configured NetBox.
 
     Idempotent: lists existing CFs first, only creates the ones the harness
-    needs that aren't already present. Safe to re-run after upstream NetBox
+    needs that aren't already present. Also creates the ``homelab-helper`` tag
+    that marks the objects ``sync-network`` owns. Safe to re-run after upstream NetBox
     upgrades.
     """
 
@@ -98,6 +111,7 @@ def netbox_bootstrap(
         try:
             try:
                 result = await adapter.bootstrap_custom_fields(dry_run=dry_run)
+                tag_created = await OwnedSync(adapter, dry_run=dry_run).ensure_owner_tag()
             except NetBoxAPIError as exc:
                 console.print(f"[red]NetBox API error:[/red] {exc}")
                 return 1
@@ -117,6 +131,10 @@ def netbox_bootstrap(
             console.print(f"  [dim]=[/dim] {name}")
         for name, reason in result.failed:
             console.print(f"  [red]![/red] {name}  [dim]{reason}[/dim]")
+        mark = "[green]+[/green]" if tag_created else "[dim]=[/dim]"
+        console.print(
+            f"  {mark} tag {OWNER_TAG_SLUG}  [dim](marks the objects the harness owns)[/dim]"
+        )
         return 1 if result.failed else 0
 
     raise typer.Exit(code=asyncio.run(_go()))
@@ -280,6 +298,101 @@ def netbox_sync_cluster(
                     + (" [dim](dry-run, rolled back)[/dim]" if dry_run else " (ids written back)")
                 )
                 return 0
+        finally:
+            await db_engine.dispose()
+
+    raise typer.Exit(code=asyncio.run(_go()))
+
+
+def _print_owned(result: OwnedSyncResult, *, dry_run: bool) -> None:
+    header = "[dim](dry run)[/dim] " if dry_run else ""
+    console.print(
+        f"{header}[bold]{result.kind}[/bold]: "
+        f"[green]{len(result.created)}[/green] created, "
+        f"[yellow]{len(result.updated)}[/yellow] updated, "
+        f"[red]{len(result.deleted)}[/red] deleted, "
+        f"[dim]{len(result.unchanged)}[/dim] unchanged, "
+        f"{len(result.conflicts)} conflict(s)"
+    )
+    for key in result.created:
+        console.print(f"  [green]+[/green] {key}")
+    for key in result.updated:
+        console.print(f"  [yellow]~[/yellow] {key}")
+    for key in result.deleted:
+        console.print(f"  [red]-[/red] {key}")
+    for key, reason in result.conflicts:
+        console.print(f"  [magenta]![/magenta] {key}  [dim]{reason}[/dim]")
+
+
+def _print_network_result(result: NetworkSyncResult, *, dry_run: bool) -> None:
+    _print_owned(result.interfaces, dry_run=dry_run)
+    _print_owned(result.addresses, dry_run=dry_run)
+    if result.proposed_primary_ip:
+        console.print(
+            f"[dim]the Device has no primary IPv4;[/dim] {result.proposed_primary_ip} "
+            "[dim]is the candidate (set it in NetBox, the harness never does)[/dim]"
+        )
+
+
+@netbox_app.command(name="sync-network")
+def netbox_sync_network(
+    hostname: str = typer.Argument(..., help="Harness hostname (must exist locally)."),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Print what would happen without sending writes to NetBox."
+    ),
+) -> None:
+    """Mirror a host's observed interfaces and addresses onto its NetBox Device.
+
+    Reads the latest ``host.network`` observation (``helper discover host``).
+    Every object it creates carries the ``homelab-helper`` tag, and only tagged
+    objects are ever changed or deleted: an interface or address the operator
+    entered is reported as a conflict and left alone. The Device's primary IP
+    is proposed, never set. Exit code 3 when there are conflicts.
+    """
+
+    async def _go() -> int:
+        db_engine = make_engine(_database_url())
+        try:
+            sm = make_sessionmaker(db_engine)
+            async with sm() as session:
+                host = (
+                    await session.execute(select(Host).where(Host.hostname == hostname))
+                ).scalar_one_or_none()
+                if host is None:
+                    console.print(f"[red]no harness Host named {hostname!r}[/red]")
+                    return 2
+                observed = await latest_host_observation(
+                    session, host.id, "host.network.interfaces"
+                )
+                preferred = host.primary_ip
+            if not isinstance(observed, list):
+                console.print(
+                    f"[yellow]skipped:[/yellow] no host.network observation for {hostname!r}. "
+                    f"Run `helper discover host {hostname}` first."
+                )
+                return 1
+            adapter = _load_adapter()
+            try:
+                device = await adapter.get_device_by_name(hostname)
+                if device is None:
+                    console.print(
+                        f"[yellow]skipped:[/yellow] no NetBox Device named {hostname!r}. "
+                        "Create the Device in NetBox first, then re-run."
+                    )
+                    return 0
+                result = await sync_device_network(
+                    adapter, device, observed, preferred_ip=preferred, dry_run=dry_run
+                )
+            except OwnerTagMissingError as exc:
+                console.print(f"[red]{exc}[/red]")
+                return 2
+            except NetBoxAPIError as exc:
+                console.print(f"[red]NetBox API error:[/red] {exc}")
+                return 1
+            finally:
+                await adapter.aclose()
+            _print_network_result(result, dry_run=dry_run)
+            return 3 if result.conflicts else 0
         finally:
             await db_engine.dispose()
 

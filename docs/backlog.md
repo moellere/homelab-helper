@@ -71,7 +71,7 @@ The rest of Phase 1, and all of Phase 6, is below.
     rows into NetBox and writes `netbox_cluster_id`/`netbox_vm_id` back, so
     re-syncs match by id (rename-safe). Completes the Proxmox→harness→NetBox
     round-trip. `--dry-run` previews + rolls back.
-  - [ ] (Phase 15) Interfaces / IPs / VLANs / Prefixes / Services CRUD
+  - [ ] (Phase 15) Interfaces and IPs landed in 15.2 (`sync-network`); VLANs / Prefixes / Services are 15.3
   - [x] **InventoryItem CRUD + reconciler write path**: list / create / update / delete via `/api/dcim/inventory-items/`; `sync_inventory_items(device_id, placements)` diffs against existing `discovered=True` items (slot label = diff key) and applies create/update/delete. `helper netbox sync-host` now runs both passes by default (`--skip-fields` / `--skip-inventory` for either alone). Human-edited InventoryItems are invisible to the sync because the list query passes `discovered=true` — sync never reaps an operator's hand-entered row.
   - [x] `NETBOX_DIVERGENCE` finding on hand-edit conflict (skip write, never
     overwrite) — three-way merge in the VM sync: a per-VM `netbox_baseline`
@@ -1502,10 +1502,17 @@ See `roadmap.md` Phase 14. Wires the pieces Phases 12 and 13 left built on one s
 
 ## Phase 15 — NetBox Deep Sync
 
-See `roadmap.md` Phase 15. Not started.
+See `roadmap.md` Phase 15. 15.1 and 15.2 built; no NetBox in the operator's lab, so neither has run live.
 
-- [ ] **15.1** Ownership marker and a sync core that only touches marked objects
-- [ ] **15.2** Interfaces and addresses
+- [x] **15.1 Ownership marker and a sync core that only touches marked objects** (`adapters/netbox_owned.py`)
+  - [x] The marker is the NetBox tag `homelab-helper`; `helper netbox bootstrap` creates it. An object is the harness's when it carries the tag, and removing the tag hands it to the operator
+  - [x] `OwnedSync.upsert` / `reap`: absent → created with the tag; tagged and differing → only the compared fields patched; tagged and gone from the source → deleted unless a veto names a dependency; untagged → a conflict in the result, never a write. A real sync without the tag stops before its first write
+  - [x] Proven against a fake NetBox seeded with same-named operator objects (`tests/test_netbox_owned.py`): every write is a create, the seeded objects are byte-identical afterwards
+- [x] **15.2 Interfaces and addresses** (`helper netbox sync-network <host> [--dry-run]`)
+  - [x] From the latest `host.network.interfaces` observation: Ethernet-type links only, container and firewall plumbing dropped, bridges and bonds kept (they carry the host's addresses). Type from name and link speed; MTU synced. MAC addresses are not written (NetBox 4.2 moved them to their own objects)
+  - [x] Global addresses as IPAddresses assigned to their interface; loopback and link-local dropped. An address NetBox already holds elsewhere is a conflict. An owned interface that left the host is kept when it has a cable or an operator's address
+  - [x] The Device's primary IP is proposed in the output when unset, never written. Exit code 3 on conflicts
+  - [ ] Live against a real NetBox (4.x), including the MAC question
 - [ ] **15.3** VLANs, prefixes, `Service` / `ServiceEndpoint`
 
 ## Phase 16 — Web UI

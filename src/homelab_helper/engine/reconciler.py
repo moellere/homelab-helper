@@ -1508,6 +1508,11 @@ def _is_real_nic(entry: dict[str, Any]) -> bool:
     return not any(name.startswith(p) for p in _VIRTUAL_NIC_PREFIXES)
 
 
+async def latest_host_observation(session: AsyncSession, host_id: uuid.UUID, key: str) -> Any:
+    """The precedence-winning value of one observation key for a host, or ``None``."""
+    return (await Reconciler()._latest_per_key(session, host_id, [key])).get(key)
+
+
 def _is_virtual_disk(name: str) -> bool:
     """Return True for block devices that no physical drive backs."""
     return name.startswith(_VIRTUAL_DISK_PREFIXES)

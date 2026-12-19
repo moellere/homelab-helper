@@ -23,7 +23,7 @@ already treated as promises, and 1.0 is the point where the rest join them.
 | [Database](#database) | **held now** | `helper db init` upgrades any earlier release's database. Migrations are forward-only. The schema itself is not an API. |
 | [Configuration](#configuration) | **held now** | `HOMELAB_HELPER_*` names, secret references, file locations and precedence stay. |
 | [Operator YAML files](#operator-yaml-files) | held now where versioned | Versioned formats change only with a new `version`. Unversioned ones only gain keys until they are versioned. |
-| [NetBox custom fields](#netbox-custom-fields) | **held now** | A `cf_*` field's name and type never change; new ones are added by `helper netbox bootstrap`. |
+| [NetBox custom fields](#netbox-custom-fields) | **held now** | A `cf_*` field's name and type never change; new ones are added by `helper netbox bootstrap`. The `homelab-helper` tag is the only marker of what the harness may change. |
 | [Python versions](#python-versions) | **held now** | Every version CI runs is supported; one is dropped only in a minor release, after notice. |
 | Python API (`import homelab_helper`) | **not stable** | Everything outside the probe contract is internal and may change in any release without notice. |
 | Exit codes | partly | `0` is success and non-zero is failure; specific non-zero values are not promised. |
@@ -78,7 +78,7 @@ every option.
 | `host` | `intent` `retire` `show` |
 | `maintenance` | `abort` `list` `plan` `plan-talos` `run` `show` |
 | `mcp` | `serve` `tools` |
-| `netbox` | `bootstrap` `health` `sync-cluster` `sync-host` |
+| `netbox` | `bootstrap` `health` `sync-cluster` `sync-host` `sync-network` |
 | `onboard` | — |
 | `part` | `merge` `show` |
 | `plan` | `add-workload` `path` `rebalance` `rightsize` `surplus` `workloads` |
@@ -239,6 +239,10 @@ for good — NetBox holds the data, and a rename would strand it. New fields
 are added by a later bootstrap, which is idempotent. The harness never
 creates, renames or deletes a Device, and never writes a field NetBox owns.
 The [field reference](netbox-custom-fields.md) says who writes each one.
+
+The tag `homelab-helper` (slug the same) marks the interfaces and addresses
+`helper netbox sync-network` created. That slug stays, and the rule with it:
+an object without the tag is never patched or deleted, whatever its name.
 
 ## Python versions
 

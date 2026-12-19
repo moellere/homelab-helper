@@ -141,6 +141,7 @@ def test_ui_never_imports_the_executor_or_an_llm() -> None:
     subprocess.run([sys.executable, "-c", code], check=True)
 
 
+@pytest.mark.sqlite_only  # a Postgres database is itself a socket
 async def test_pages_open_no_connection(db: str, monkeypatch: pytest.MonkeyPatch) -> None:
     def refuse(*_a: object, **_k: object) -> None:
         raise AssertionError("a page tried to reach the network")
